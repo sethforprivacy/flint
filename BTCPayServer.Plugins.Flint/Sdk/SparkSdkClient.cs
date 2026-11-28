@@ -946,7 +946,10 @@ public sealed class SparkSdkClient : ISparkSdkClient
                     // invoice asks for its price plus the cost of this route.
                     feeMode: CrossChainFeeMode.FeesExcluded,
                     maxSlippageBps: maxSlippageBps,
-                    targetOverpayBps: null)))
+                    targetOverpayBps: null,
+                    // The payer is not known when a BTCPay checkout quote is made, so no refund address can be
+                    // supplied here; the provider refunds the sending address when that is safe.
+                    refundAddress: null)))
             .ConfigureAwait(false);
 
         // Asserted rather than assumed: an address with no quote behind it is one no payer should be shown.
