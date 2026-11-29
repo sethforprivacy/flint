@@ -293,6 +293,7 @@ public class SparkServiceEventWiringTests
                         estimatedOut: new BigInteger(10_000),
                         deliveredAmount: new BigInteger(10_004),
                         externalTxHash: "0xpayertx",
+                        refundTxHash: null,
                         status: ConversionStatus.Completed,
                         feeAmount: new BigInteger(76_000),
                         serviceFeeAmount: new BigInteger(80_000),
@@ -363,6 +364,61 @@ public class SparkServiceEventWiringTests
             "a detail-less transfer past the grace period was never reported");
         Assert.DoesNotContain("waiting for the provider's details", h.Log.AllText);
         Assert.Empty(h.Stablecoins.Invoices.Invoices["usdc-invoice"].Payments);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task A_failed_or_refunded_cross_chain_receive_event_neither_credits_nor_warns()
+    {
+        // SDK 0.28.6 (#1327) emits PaymentFailed for failed/refunded cross-chain receives (e.g. a deposit below
+        // the route's minimum). Nothing arrived over Spark, so the invoice stays unpaid and no unattributable
+        // payment warning is logged.
+        using var h = await StartedAsync();
+        SeedStablecoinQuote(h);
+
+        var refunded = new Payment(
+            id: "usdc-refunded-1",
+            paymentType: PaymentType.Receive,
+            status: SdkPaymentStatus.Failed,
+            amount: new BigInteger(10_000),
+            fees: BigInteger.Zero,
+            timestamp: (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            method: PaymentMethod.Spark,
+            details: new PaymentDetails.Spark(
+                invoiceDetails: null!,
+                htlcDetails: null!,
+                conversionInfo: new ConversionInfo.Orchestra(
+                    orderId: "order-refunded",
+                    quoteId: "orchestra-quote-1",
+                    readToken: null!,
+                    chain: "base",
+                    chainId: "8453",
+                    asset: "USDC",
+                    recipientAddress: "spark1pgssfakewalletaddress",
+                    assetAmountIn: new BigInteger(500_000),
+                    estimatedOut: new BigInteger(10_000),
+                    deliveredAmount: null,
+                    externalTxHash: "0xdeposit",
+                    refundTxHash: "0xrefund",
+                    status: ConversionStatus.Refunded,
+                    feeAmount: null,
+                    serviceFeeAmount: new BigInteger(80_000),
+                    serviceFeeAsset: "USDC",
+                    serviceFeeAssetDecimals: 6,
+                    assetDecimals: 6,
+                    assetContract: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")),
+            conversionDetails: null!);
+
+        Emit(h, StoreId, SparkEventKind.PaymentFailed, refunded);
+
+        // Drain the store's consumer queue with a subsequent Lightning payment so the negative assertions run
+        // only after the PaymentFailed event has been processed.
+        h.Invoices.Seed(Unpaid(StoreId, Hash));
+        Emit(h, StoreId, SparkEventKind.PaymentSucceeded, LightningLeg("after-refund-1", PaymentType.Receive, Hash));
+        await Eventually.True(() => h.Invoices.Records[Hash].Status is InvoiceRecordStatus.Paid,
+            "the follow-up receive never settled");
+
+        Assert.Empty(h.Stablecoins.Invoices.Invoices["usdc-invoice"].Payments);
+        Assert.DoesNotContain("cannot be matched to a BTCPay invoice", h.Log.AllText);
     }
 
     // ---------------------------------------------------------------------------------------------------

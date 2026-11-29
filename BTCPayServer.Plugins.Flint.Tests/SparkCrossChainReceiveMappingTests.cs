@@ -98,7 +98,7 @@ public class SparkCrossChainReceiveMappingTests
             method: PaymentMethod.Spark,
             details: new PaymentDetails.Spark(null!, null!, new ConversionInfo.Orchestra(
                 "order-1", "quote-1", null!, "base", "8453", "USDC", "spark1wallet",
-                new BigInteger(10_080_000), new BigInteger(10_000), new BigInteger(10_004), "0xpayer",
+                new BigInteger(10_080_000), new BigInteger(10_000), new BigInteger(10_004), "0xpayer", null,
                 ConversionStatus.Completed, new BigInteger(76_000), new BigInteger(80_000), "USDC", 6, 6,
                 "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")),
             conversionDetails: null!);
@@ -115,6 +115,37 @@ public class SparkCrossChainReceiveMappingTests
         Assert.Equal("0xpayer", conversion.ExternalTxHash);
         Assert.Equal("8453", conversion.ChainId);
         Assert.Equal("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", conversion.AssetContract);
+    }
+
+    [Fact]
+    public void A_refunded_cross_chain_receive_maps_as_failed_with_refunded_conversion_status()
+    {
+        // SDK 0.28.6 (#1327) records failed/refunded cross-chain receives as Failed receive payments carrying
+        // ConversionStatus.Refunded (or Failed) and refundTxHash on ConversionInfo.Orchestra.
+        var payment = new Payment(
+            id: "quote-refunded-1",
+            paymentType: PaymentType.Receive,
+            status: SdkPaymentStatus.Failed,
+            amount: new BigInteger(10_000),
+            fees: BigInteger.Zero,
+            timestamp: 1_785_806_574,
+            method: PaymentMethod.Spark,
+            details: new PaymentDetails.Spark(null!, null!, new ConversionInfo.Orchestra(
+                "order-2", "quote-refunded-1", null!, "base", "8453", "USDC", "spark1wallet",
+                new BigInteger(500_000), new BigInteger(10_000), null, "0xdeposit", "0xrefund",
+                ConversionStatus.Refunded, null, new BigInteger(80_000), "USDC", 6, 6,
+                "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")),
+            conversionDetails: null!);
+
+        var mapped = SparkPaymentMapper.Map(payment, new StubBolt11Parser());
+
+        Assert.Equal(SparkPaymentDirection.Receive, mapped.Direction);
+        Assert.Equal(SparkPaymentStatus.Failed, mapped.Status);
+        Assert.Null(mapped.PaymentHash);
+        var conversion = mapped.Conversion!;
+        Assert.Equal(SparkCrossChainProvider.Orchestra, conversion.Provider);
+        Assert.Equal(SparkConversionStatus.Refunded, conversion.Status);
+        Assert.Equal("0xdeposit", conversion.ExternalTxHash);
     }
 
     #region The network list's cache
