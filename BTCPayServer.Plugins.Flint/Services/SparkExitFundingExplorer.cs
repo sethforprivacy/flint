@@ -11,8 +11,10 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using BTCPayServer.Configuration;
 using BTCPayServer.Plugins.Flint.Sdk;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace BTCPayServer.Plugins.Flint.Services;
 
@@ -158,6 +160,43 @@ public sealed class SparkExitFundingExplorer
             : HttpClientName;
 
     /// <summary>
+    /// The named client that serves <paramref name="url"/> — or, for an onion URL on a server with no Tor, the
+    /// refusal it has earned.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Fail closed, never fall back.</b> The SOCKS client is BTCPay's <c>Socks5HttpClientHandler</c>, and when
+    /// no SOCKS endpoint is configured it sets no proxy at all — a request through it dials clearnet directly,
+    /// with none of the connect-time address filtering the direct client carries. For an onion name that is wrong
+    /// twice over: the DNS query for a name that is supposed to stay inside Tor is sent to whatever clearnet
+    /// resolver answers, and a name planted in this server's own <c>/etc/hosts</c> or internal DNS reaches
+    /// whatever it points at. Unreachable is the honest answer, and it is what an operator with Tor gets from a
+    /// clearnet resolver anyway.
+    /// </para>
+    /// <para>
+    /// Thrown as <see cref="HttpRequestException"/> deliberately: both fetch methods treat a transport failure
+    /// as "could not look", which is exactly the degradation an onion explorer without Tor deserves.
+    /// </para>
+    /// </remarks>
+    private HttpClient ClientFor(string url)
+    {
+        if (ClientNameFor(url) is OnionHttpClientName && _btcpayOptions.Value.SocksEndpoint is null)
+        {
+            // Logged here rather than carried by the exception: the generic "could not be reached" that every
+            // transport failure degrades to is true but not actionable, and this one has a fix an operator
+            // can make — the redaction rule that keeps URLs out of logs would otherwise swallow it too.
+            _logger.LogWarning(
+                "An .onion block explorer ({Host}) cannot be reached because Tor is not configured on this "
+                + "server. Configure Tor (--socksendpoint), or point the override at a clearnet explorer",
+                Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.DnsSafeHost : "(unparseable)");
+            throw new HttpRequestException(
+                "Tor is not configured on this server, so an .onion block explorer cannot be reached.");
+        }
+
+        return _httpClientFactory.CreateClient(ClientNameFor(url));
+    }
+
+    /// <summary>
     /// The default explorer, used on mainnet when the store has configured no override.
     /// </summary>
     /// <remarks>
@@ -220,6 +259,7 @@ public sealed class SparkExitFundingExplorer
     };
 
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IOptions<BTCPayServerOptions> _btcpayOptions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<SparkExitFundingExplorer> _logger;
 
@@ -242,10 +282,12 @@ public sealed class SparkExitFundingExplorer
     /// </param>
     public SparkExitFundingExplorer(
         IHttpClientFactory httpClientFactory,
+        IOptions<BTCPayServerOptions> btcpayOptions,
         TimeProvider timeProvider,
         ILogger<SparkExitFundingExplorer> logger)
     {
         _httpClientFactory = httpClientFactory;
+        _btcpayOptions = btcpayOptions;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -369,11 +411,32 @@ public sealed class SparkExitFundingExplorer
             return true;
 
         if (address.AddressFamily is AddressFamily.InterNetworkV6)
-            return address.IsIPv6LinkLocal || address.IsIPv6Multicast;
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6Multicast)
+                return true;
+
+            var v6 = address.GetAddressBytes();
+
+            // The metadata service's IPv6 address on AWS, which is unique-local rather than link-local, so
+            // the rule above does not catch it.
+            if (v6[0] == 0xfd && v6[1] == 0x00 && v6[2] == 0x0e && v6[3] == 0xc2
+                && v6.AsSpan(4, 10).IndexOfAnyExcept((byte)0) < 0
+                && v6[14] == 0x02 && v6[15] == 0x54)
+                return true;
+
+            // The metadata service's IPv4 address in any IPv6 embedding: NAT64's well-known prefix
+            // (64:ff9b::169.254.169.254) and the obsolete IPv4-compatible form (::169.254.169.254) both
+            // dial the same machine the plain address does, and only the low 32 bits are what gets dialled.
+            if (v6[12] == 169 && v6[13] == 254 && v6[14] == 169 && v6[15] == 254)
+                return true;
+
+            return false;
+        }
 
         var bytes = address.GetAddressBytes();
-        return bytes[0] == 169 && bytes[1] == 254   // link-local, including the metadata service
-               || bytes[0] >= 224;                  // multicast and reserved
+        return bytes[0] == 0                             // the unspecified network, not just 0.0.0.0 itself
+               || bytes[0] == 169 && bytes[1] == 254     // link-local, including the metadata service
+               || bytes[0] >= 224;                       // multicast and reserved
     }
 
     /// <summary>
@@ -571,7 +634,7 @@ public sealed class SparkExitFundingExplorer
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, deadline.Token);
 
-            var client = _httpClientFactory.CreateClient(ClientNameFor(url));
+            var client = ClientFor(url);
 
             using var response = await client
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, bounded.Token)
@@ -650,7 +713,7 @@ public sealed class SparkExitFundingExplorer
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken, deadline.Token);
 
-            var client = _httpClientFactory.CreateClient(ClientNameFor(url));
+            var client = ClientFor(url);
 
             using var response = await client
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, bounded.Token)

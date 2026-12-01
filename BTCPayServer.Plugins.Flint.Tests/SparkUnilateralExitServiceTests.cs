@@ -2814,7 +2814,11 @@ public class SparkUnilateralExitServiceTests
         harness.ExplorerOffline();
 
         var logger = new CapturingLogger<SparkExitFundingExplorer>();
-        var explorer = new SparkExitFundingExplorer(harness.ClientFactory, harness.Time, logger);
+        var explorer = new SparkExitFundingExplorer(
+            harness.ClientFactory,
+            Microsoft.Extensions.Options.Options.Create(new BTCPayServer.Configuration.BTCPayServerOptions()),
+            harness.Time,
+            logger);
         var lookup = await explorer.ListConfirmedAsync(
             "https://esplora.example/api/SECRET-TOKEN", FundingAddress, "02" + new string('a', 64), Ct);
 
@@ -3022,6 +3026,7 @@ public class SparkUnilateralExitServiceTests
             ClientFactory = new ExplorerClientFactory(_handler);
             ExplorerClient = new SparkExitFundingExplorer(
                 ClientFactory,
+                Microsoft.Extensions.Options.Options.Create(new BTCPayServer.Configuration.BTCPayServerOptions()),
                 Time,
                 NullLogger<SparkExitFundingExplorer>.Instance);
 

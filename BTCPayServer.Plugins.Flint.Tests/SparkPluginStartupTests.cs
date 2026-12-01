@@ -468,6 +468,10 @@ public class SparkPluginStartupTests
     [Theory]
     [InlineData("169.254.169.254")] // the cloud metadata service, the target that matters
     [InlineData("224.0.0.1")]
+    [InlineData("0.0.0.5")] // the unspecified network, not only 0.0.0.0 itself
+    [InlineData("[fd00:ec2::254]")] // the metadata service's AWS IPv6 address, unique-local rather than link-local
+    [InlineData("[::169.254.169.254]")] // the metadata service in the obsolete IPv4-compatible spelling
+    [InlineData("[64:ff9b::169.254.169.254]")] // the metadata service behind NAT64's well-known prefix
     public async Task The_exit_explorer_client_refuses_to_dial_an_address_that_is_never_an_explorer(string host)
     {
         using var container = SparkTestHost.Create(_output);
