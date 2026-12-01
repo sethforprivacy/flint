@@ -750,12 +750,11 @@ public class SparkLightningClientTests
     [Fact]
     public async Task Pay_refuses_a_second_claim_even_when_the_probe_misses_the_earlier_payment()
     {
-        // The probe answers by idempotency key, but the real SDK adopts that key only for cooperative exits
+        // One component of the guard is id-keyed, but the real SDK adopts that key only for cooperative exits
         // — a Lightning send's payment id is opaque and not the key we sent, so the probe can miss a payment
-        // this wallet already made. The service provider still settles a BOLT11 once and hands the earlier
-        // payment back, and the claim on that answer used to be the one place the duplicate-claim record was
-        // not consulted: the second payout answered Ok, and two payouts were marked Completed off one
-        // payment.
+        // this wallet already made. The payment hash is the one identity it cannot hide: a scan by hash
+        // finds the payment before anything is sent, and the second claim is refused without a second
+        // round trip at the provider.
         var harness = Create();
         // An opaque payment id, as the real SDK mints for Lightning sends: not the idempotency key.
         harness.Sdk.NextSendResult = CompletedSend("opaque-sdk-id-1");
@@ -770,9 +769,8 @@ public class SparkLightningClientTests
         // that discharged the first.
         Assert.Equal(PayResult.Error, second.Result);
         Assert.Contains("already been paid", second.ErrorDetail);
-        // The provider settled the invoice once: the second attempt reached it and was handed the earlier
-        // payment, spending nothing.
-        Assert.Equal(2, harness.Sdk.SendCalls.Count);
+        // The provider was reached exactly once: the scan refused the second claim before the send.
+        Assert.Single(harness.Sdk.SendCalls);
         Assert.Single(harness.Sdk.Payments, p => p.Bolt11 == Bolt11);
     }
 
@@ -781,26 +779,23 @@ public class SparkLightningClientTests
     {
         // Attempt 1's send never reached the provider, but its Unknown consumed the right to report —
         // that is what an indeterminate outcome must do, because the send may have landed. Attempt 2 —
-        // a fresh payout on the same BOLT11 after the first was cancelled — sends for real, and the
-        // send used to be refused after the fact: the sats left, and BTCPay was told this wallet never
-        // paid them. The payment an attempt makes on its own round trip is recognisable as its own —
-        // it postdates the attempt's start — and is reported as this attempt's answer.
+        // a fresh payout on the same BOLT11 after the first was cancelled — asks the hash scan, which
+        // finds nothing because nothing was ever sent, and then sends for real. The send used to be
+        // refused after the fact: the sats left, and BTCPay was told this wallet never paid them. The
+        // payment an attempt makes on its own round trip is recognisable as its own — it cannot be
+        // older than the attempt that asked for it — and is reported as this attempt's answer.
         var harness = Create();
         harness.Sdk.FailSendWith = new TimeoutException("network");
         Assert.Equal(PayResult.Unknown, (await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct)).Result);
         Assert.NotNull(harness.Outgoing.Records[(StoreId, Hash)].ReportedAt);
 
         harness.Sdk.FailSendWith = null;
-        // The provider's answer for this attempt's own send. The fake's instant send makes the
-        // payment's clock reading and the attempt's the same tick, so the timestamp is explicit — a
-        // real provider creates the payment on a round trip the attempt started.
-        harness.Sdk.NextSendResult = CompletedSend(SparkLightningClient.DeriveIdempotencyKey(Hash))
-            with { Timestamp = DateTimeOffset.UtcNow.AddSeconds(5) };
 
         var second = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
 
         Assert.Equal(PayResult.Ok, second.Result);
-        // One payment exists, made by the second attempt; the first attempt's send never left.
+        // One payment exists, made by the second attempt after the scan found nothing; the first
+        // attempt's send never left.
         Assert.Single(harness.Sdk.Payments);
         Assert.Equal(2, harness.Sdk.SendCalls.Count);
     }

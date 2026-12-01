@@ -560,6 +560,27 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                         _storeId, parsed.PaymentHash);
                 }
 
+                // A claim exists and the id-keyed probe could not see a payment. Before sending, one more
+                // look — by payment hash this time, the one identity a Lightning payment cannot hide. The
+                // probe misses because a send's id is opaque and not the idempotency key we sent; the scan
+                // finds the payment anyway, clock-free, and a repeat obligation is refused before any more
+                // sats move. Only reached under a claim, so the first attempt — the overwhelming case —
+                // never pays for it.
+                if (attempt.ReportedAt is not null &&
+                    await ScanForEarlierSendAsync(parsed.PaymentHash, cancellation).ConfigureAwait(false)
+                        is { Status: SparkPaymentStatus.Completed or SparkPaymentStatus.Pending })
+                {
+                    _logger.LogError(
+                        "Store {StoreId}: refusing a repeat payment of invoice {PaymentHash}. A payment for it was "
+                        + "found by hash scan (first asked at {FirstAttemptAt}, {AttemptCount} attempts) and a "
+                        + "Lightning invoice cannot be paid twice. If this is a genuine second payout, it needs a "
+                        + "new invoice",
+                        _storeId, parsed.PaymentHash, attempt.FirstAttemptAt, attempt.AttemptCount);
+                    return new PayResponse(PayResult.Error,
+                        "This invoice has already been paid by this wallet. A Lightning invoice cannot be paid "
+                        + "twice; a second payout needs a new invoice.");
+                }
+
                 var result = await _sdk.SendBolt11Async(
                         bolt11,
                         explicitAmountSats,
@@ -579,20 +600,19 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 var response = ToPayResponse(result.Payment!, parsed.PaymentHash);
                 if (!await MarkReportedIfSentAsync(parsed.PaymentHash, response.Result, now).ConfigureAwait(false))
                 {
-                    // A claim on this invoice exists, and the send answered. Which payment the provider
-                    // handed back decides whether this obligation is a repeat. A payment created on this
-                    // attempt's round trip postdates the attempt's own start — the provider cannot answer
-                    // with a payment made before it was asked — while the answer for a BOLT11 it had
-                    // already settled is the earlier payment, created before this attempt began (the probe
-                    // above can miss exactly that, because a Lightning payment's id is opaque and not the
-                    // idempotency key we sent). So: a payment of this attempt's own is reported as this
-                    // attempt's answer — the claim it lands under was consumed by an earlier attempt whose
-                    // send never reached the provider, an Unknown that took the right to report without
-                    // paying anything, and refusing now would spend the payer's sats and then tell BTCPay
-                    // this wallet never paid them. Anything older is the payment the claim was about: a
-                    // BOLT11 settles once, and answering Ok would mark a second payout Completed off a
-                    // single payment.
-                    if (result.Payment.Timestamp <= now)
+                    // A claim on this invoice exists, and the send answered. The hash scan above refused every
+                    // replay it could see; the payments that reach this check are the ones it could not — a
+                    // payment that settled at the provider before this wallet's storage had synced it, handed
+                    // back by the provider's own deduplication — and the payment an attempt made on its own
+                    // round trip. The timestamp is the one remaining witness, read on whole seconds and with
+                    // `<` — the SDK reports seconds, so a payment created in the same second as the attempt's
+                    // start must not read as predating it, and a fresh payment can never be older than the
+                    // attempt that asked for it. Refusing a payment this attempt just made would spend the
+                    // payer's sats and then tell BTCPay this wallet never paid them; letting a same-second
+                    // replay through answers Ok for a payout whose payment another claim already reported —
+                    // the narrow residue of a clock the two sides do not share, and the hash scan has already
+                    // taken everything a clock could.
+                    if (result.Payment.Timestamp < DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds()))
                     {
                         _logger.LogError(
                             "Store {StoreId}: refusing a repeat payment of invoice {PaymentHash}. The send came back "
@@ -663,6 +683,52 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
         try
         {
             return await _sdk.GetPaymentAsync(idempotencyKey, cancellation).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            throw new SparkPreSendException(ex);
+        }
+    }
+
+    /// <summary>
+    /// The probe's second arm: the same "did an earlier attempt already send this?" question, asked by
+    /// payment hash instead of id — the one identity a Lightning payment cannot hide.
+    /// </summary>
+    /// <remarks>
+    /// Reached only when a claim on the invoice exists and the id-keyed point lookup missed, so the
+    /// first attempt — the overwhelming case — never pays for the pages. Failures are pre-send like the
+    /// probe's: this call is definitionally before any send, so a blip here provably spent nothing.
+    /// </remarks>
+    private async Task<SparkPayment?> ScanForEarlierSendAsync(
+        string paymentHash,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            for (var page = 0; page < MaxPaymentPages; page++)
+            {
+                var payments = await _sdk
+                    .ListPaymentsAsync(
+                        new SparkListPaymentsQuery(
+                            SparkPaymentDirection.Send,
+                            Offset: page * PaymentScanLimit,
+                            Limit: PaymentScanLimit),
+                        cancellation)
+                    .ConfigureAwait(false);
+
+                var match = payments.FirstOrDefault(p =>
+                    p.PaymentHash == paymentHash && p.Direction is SparkPaymentDirection.Send);
+                if (match is not null)
+                    return match;
+
+                if (payments.Count < PaymentScanLimit)
+                    return null;
+            }
+
+            _logger.LogWarning(
+                "Store {StoreId}: gave up scanning for an earlier send of {PaymentHash} after {Count} payments",
+                _storeId, paymentHash, MaxPaymentPages * PaymentScanLimit);
+            return null;
         }
         catch (Exception ex)
         {
