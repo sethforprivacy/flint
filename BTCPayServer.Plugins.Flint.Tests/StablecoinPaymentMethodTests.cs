@@ -190,7 +190,7 @@ public class StablecoinPaymentMethodTests
         ],
         Quote = new StablecoinActiveQuote
         {
-            QuoteId = "q1", Chain = "base", ChainName = "Base", DepositAddress = "0xdep", Amount = "10.08",
+            QuoteId = "q1", Asset = "USDC", Chain = "base", ChainName = "Base", DepositAddress = "0xdep", Amount = "10.08",
             PaymentRequest = "ethereum:0xabc@8453/transfer?address=0xdep&uint256=10080000",
             ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(10), Due = quoteDue, Fee = 0.08m,
             WalletTag = "wallet-of-store-1"
@@ -207,6 +207,7 @@ public class StablecoinPaymentMethodTests
         Assert.Equal(["ethereum", "base"], data["networks"]!.Select(n => (string)n["chain"]!).ToArray());
         Assert.Equal("10.08", (string?)data["quote"]!["amount"]);
         Assert.Equal("0xdep", (string?)data["quote"]!["address"]);
+        Assert.Equal("USDC", (string?)data["quote"]!["asset"]);
         Assert.Equal("ethereum:0xabc@8453/transfer?address=0xdep&uint256=10080000", model.InvoiceBitcoinUrl);
         // The QR code is the payment request too, so a scanning wallet fills in the amount.
         Assert.Equal("ethereum:0xabc@8453/transfer?address=0xdep&uint256=10080000", model.InvoiceBitcoinUrlQR);
@@ -296,6 +297,42 @@ public class StablecoinPaymentMethodTests
         Assert.Contains("local.id !== this.withdrawnId", view);
         Assert.Contains("id !== this.localBasis", view);
         Assert.Contains("id=\"FlintStablecoinWithdrawn\"", view);
+    }
+
+    [Fact]
+    public void The_checkout_component_discards_a_quote_answer_that_crossed_a_coin_switch()
+    {
+        // One component serves USDC and USDT, and a fetch still in flight when the payer switched between
+        // them used to resolve into the other coin's quote stamped with this one's basis — a USDC address
+        // shown under USDT labels, with the amount, QR and wallet link of the USDC quote. Script in a Razor
+        // view has no test runner of its own, so this pins the pieces it cannot work without: the sequence
+        // number that retires a stale answer on both the switch and the resolve, and the coin check on the
+        // copy that is shown.
+        var view = File.ReadAllText(Path.Combine(
+            RepoPaths.Plugin, "Views", "Shared", "Spark", "StablecoinCheckout.cshtml"));
+
+        // The switch retires whatever is in flight...
+        Assert.Contains("'model.paymentMethodId' () {", view);
+        Assert.Contains("this.requestSeq++", view);
+        // ...the answer checks itself against the counter before it is allowed to land...
+        Assert.Contains("const request = ++this.requestSeq", view);
+        Assert.Contains("if (request !== this.requestSeq)", view);
+        // ...and the local copy is only shown for this coin, whatever network it names.
+        Assert.Contains("local.asset === this.asset", view);
+    }
+
+    [Fact]
+    public void The_pay_in_wallet_link_accepts_only_the_eip681_request_as_its_href()
+    {
+        // The link is an href a payer may click, and the payment request is the provider's answer: on an
+        // EVM chain it is EIP-681, elsewhere the bare deposit address, and nothing says a misbehaving
+        // provider cannot answer "javascript:…" or "https://phish…". Containing a colon used to be the
+        // only check, which turned either into an executable link. Starts-with is the whole contract.
+        var view = File.ReadAllText(Path.Combine(
+            RepoPaths.Plugin, "Views", "Shared", "Spark", "StablecoinCheckout.cshtml"));
+
+        Assert.Contains("this.quote.paymentRequest.indexOf('ethereum:') === 0", view);
+        Assert.DoesNotContain("indexOf(':') !== -1", view);
     }
 
     [Fact]

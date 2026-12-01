@@ -201,6 +201,10 @@
                         // quote it carried when the answer came back (localBasis) — or withdraws this one.
                         localQuote: null,
                         localBasis: null,
+                        // Every quote request and every payment-method switch advances this. An answer whose
+                        // number is no longer current was asked under a different coin or a different network
+                        // state, and lands nowhere.
+                        requestSeq: 0,
                         now: Math.floor(Date.now() / 1000),
                         timer: null
                     };
@@ -219,7 +223,13 @@
                         return this.data.networks || [];
                     },
                     picking () {
-                        return this.choosing || !this.chain;
+                        // Also when there is nothing left to show for this chain: the model moved on to a
+                        // quote on another network — another tab picked one — and this tab asks again
+                        // rather than rendering an empty box. The loading, error and withdrawn branches
+                        // below the picker all take precedence over it, so this only fires for the gap
+                        // that used to render nothing at all.
+                        return this.choosing || !this.chain
+                            || (!this.quote && !this.loading && !this.error && !this.withdrawn);
                     },
                     chosenName () {
                         const network = this.networks.find(n => n.chain === this.chain);
@@ -234,9 +244,11 @@
                     quote () {
                         // The one just requested until the status poll catches up (the watchers below let go of it
                         // then); the invoice's own quote after that. Never one the server has withdrawn: the model
-                        // stops carrying it, and a copy held here must not outlive that.
+                        // stops carrying it, and a copy held here must not outlive that. Chain *and* coin are
+                        // checked on the local copy: one component serves USDC and USDT, and a fetch that crossed
+                        // a switch between them is the other coin's quote, whatever chain it names.
                         const local = this.localQuote;
-                        if (local && local.chain === this.chain && local.id !== this.withdrawnId)
+                        if (local && local.chain === this.chain && local.asset === this.asset && local.id !== this.withdrawnId)
                             return local;
                         const shown = this.data.quote;
                         if (shown && (!this.chain || shown.chain === this.chain))
@@ -250,17 +262,25 @@
                         return !!this.quote && this.quote.offeredUntil < this.now;
                     },
                     isWalletLink () {
-                        return !!this.quote && this.quote.paymentRequest.indexOf(':') !== -1;
+                        // Starts-with, not contains: the only URI meant here is EIP-681, and a provider answer
+                        // like "javascript:…" or "https://…" must never become this page's href.
+                        return !!this.quote && this.quote.paymentRequest.indexOf('ethereum:') === 0;
                     }
                 },
                 watch: {
                     // One component serves USDC and USDT, so switching between them must not carry a network or a
-                    // quote across.
+                    // quote across — including one still in flight: its answer was asked under the other coin's
+                    // model, and stamping it with this coin's basis is how a USDC address came to be shown under
+                    // USDT labels. Advancing the sequence retires the fetch; its response resolves to nobody.
                     'model.paymentMethodId' () {
+                        this.requestSeq++;
                         this.chain = this.data.quote ? this.data.quote.chain : this.data.withdrawn ? this.data.withdrawn.chain : '';
                         this.choosing = false;
                         this.localQuote = null;
                         this.error = null;
+                        // Not left to the retired fetch's finally: that answer is nobody's now, and a
+                        // spinner that outlives it would block the picker behind nothing.
+                        this.loading = false;
                     },
                     // The model moved on from the quote it carried when this page's request came back: it now
                     // carries that request's quote, somebody else's, or none. Either way it is the authority again.
@@ -300,6 +320,12 @@
                     async requestQuote () {
                         if (!this.chain || !this.data.quoteUrl)
                             return;
+                        // The number of the state this request was made under. Every switch and every
+                        // newer request advances the counter, so an answer that arrives after either is
+                        // recognisably stale and lands nowhere — in particular, a USDC answer that
+                        // resolves after the payer has switched back to USDT must not be stamped with
+                        // USDT's basis, which is how a USDC address came to be shown under USDT labels.
+                        const request = ++this.requestSeq;
                         this.loading = true;
                         this.error = null;
                         try {
@@ -309,6 +335,8 @@
                                 body: new URLSearchParams({ chain: this.chain })
                             });
                             const body = await response.json().catch(() => ({}));
+                            if (request !== this.requestSeq)
+                                return;
                             if (response.ok && body.quote) {
                                 this.localBasis = this.modelQuoteId;
                                 this.localQuote = body.quote;
@@ -317,10 +345,13 @@
                                 this.error = body.error || 'This network cannot take the payment right now. Try another.';
                             }
                         } catch (e) {
+                            if (request !== this.requestSeq)
+                                return;
                             this.localQuote = null;
                             this.error = 'Could not reach the store to get a quote. Check your connection and try again.';
                         } finally {
-                            this.loading = false;
+                            if (request === this.requestSeq)
+                                this.loading = false;
                         }
                     }
                 }
