@@ -340,6 +340,12 @@ public class SparkSettlementReconciler
                 record.StoreId, record.PaymentHash, MaxPaymentPages * PaymentPageSize);
             return null;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The host is stopping: not a per-invoice "could not check" warning, and the pass behind this
+            // lookup ends here rather than paging on against a cancelled token.
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex,
