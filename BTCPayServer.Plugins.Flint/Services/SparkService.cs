@@ -2021,6 +2021,13 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
 
             return confirmed;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The store is going away. Matches the deadline's own contract — the queue behind this call is
+            // being torn down, and handing the event payload downstream as though it had been confirmed
+            // would only start more work against the same cancelled token.
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex,
@@ -2793,13 +2800,15 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
                         {
                             await handler(envelope).ConfigureAwait(false);
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             // One bad event must not kill this store's loop; killing it would silently stop
                             // event-driven settlement for the store until the next reconciliation pass.
                             logger.LogError(ex,
                                 "Store {StoreId}: failed to process a Spark {Kind} event", StoreId, envelope.Kind);
                         }
+                        // Cancellation from teardown is not an event failure: it falls through to the
+                        // outer catch, rather than an error line per drained event.
                     }
                 }
                 catch (OperationCanceledException)

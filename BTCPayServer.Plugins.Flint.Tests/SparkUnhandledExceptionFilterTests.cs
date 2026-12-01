@@ -4,7 +4,9 @@ using System.Threading;
 using BTCPayServer.Client.Models;
 using BTCPayServer.Plugins.Flint.Controllers;
 using BTCPayServer.Plugins.Flint.Filters;
+using System.IO;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Abstractions;
@@ -68,6 +70,22 @@ public class SparkUnhandledExceptionFilterTests
         Assert.Equal("flint-unavailable", error.Code);
     }
 
+    [Fact]
+    public void An_exception_after_the_response_has_started_ends_the_request_rather_than_throwing_out_of_the_filter()
+    {
+        // A view that throws mid-render leaves headers already on the wire. A result carrying a status
+        // code cannot be executed over that — the executor throws — and that throw would be exactly
+        // the escape this filter exists to keep from the host's plugin-crash handler. The request ends
+        // where it stands, and the error log is the record.
+        var context = Context(typeof(SparkController), responseStarted: true);
+        context.Exception = new InvalidOperationException("mid-render");
+
+        new SparkUnhandledExceptionFilterAttribute().OnException(context);
+
+        Assert.True(context.ExceptionHandled);
+        Assert.IsType<EmptyResult>(context.Result);
+    }
+
     /// <summary>
     /// The filter is only worth anything where it is applied: an attribute that drifted off a controller
     /// class is a silent reopening of the crash-and-restart path, so the application itself is pinned.
@@ -81,13 +99,21 @@ public class SparkUnhandledExceptionFilterTests
         Assert.NotNull(controller.GetCustomAttribute<SparkUnhandledExceptionFilterAttribute>());
     }
 
-    private static ExceptionContext Context(Type controllerType, CancellationToken requestAborted = default)
+    private static ExceptionContext Context(
+        Type controllerType,
+        CancellationToken requestAborted = default,
+        bool responseStarted = false)
     {
         var httpContext = new DefaultHttpContext
         {
             RequestAborted = requestAborted,
             RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider(),
         };
+        if (responseStarted)
+        {
+            // DefaultHttpContext's own response feature never starts; a mid-render throw has.
+            httpContext.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        }
         var descriptor = new ControllerActionDescriptor
         {
             ControllerTypeInfo = controllerType.GetTypeInfo(),
@@ -100,5 +126,17 @@ public class SparkUnhandledExceptionFilterTests
         {
             Exception = new InvalidOperationException("unset"),
         };
+    }
+
+    /// <summary>A response whose headers are already on the wire, as a view that threw mid-render leaves.</summary>
+    private sealed class StartedResponseFeature : IHttpResponseFeature
+    {
+        public Stream Body { get; set; } = Stream.Null;
+        public bool HasStarted => true;
+        public void OnStarting(Func<object, Task> callback, object state) { }
+        public void OnCompleted(Func<object, Task> callback, object state) { }
+        public Microsoft.AspNetCore.Http.IHeaderDictionary Headers { get; set; } = new Microsoft.AspNetCore.Http.HeaderDictionary();
+        public int StatusCode { get; set; } = 200;
+        public string? ReasonPhrase { get; set; }
     }
 }

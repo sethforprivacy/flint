@@ -63,6 +63,17 @@ public sealed class SparkUnhandledExceptionFilterAttribute : Attribute, IExcepti
                 context.HttpContext.Request.Path,
                 context.HttpContext.User.Identity?.Name ?? "(anonymous)");
 
+        if (context.HttpContext.Response.HasStarted)
+        {
+            // The response is already on the wire — headers flushed, body part-written by a view that threw
+            // mid-render. A result carrying a status code cannot be executed over it (the executor throws,
+            // which is exactly the escape this filter exists to prevent), so the request ends where it
+            // stands and the log above is the record.
+            context.Result = new EmptyResult();
+            context.ExceptionHandled = true;
+            return;
+        }
+
         if (IsGreenfield(context))
         {
             context.Result = new ObjectResult(new GreenfieldAPIError(
