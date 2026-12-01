@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 
 namespace BTCPayServer.Plugins.Flint.Data;
 
@@ -123,7 +122,7 @@ public class EfStablecoinQuoteStore : IStablecoinQuoteStore
                     cancellationToken);
             return updated == 1;
         }
-        catch (Exception ex) when (IsUniqueViolation(ex))
+        catch (Exception ex) when (PostgresErrors.IsUniqueViolation(ex))
         {
             return false;
         }
@@ -193,16 +192,5 @@ public class EfStablecoinQuoteStore : IStablecoinQuoteStore
             .Where(q => (q.CreditedAt != null && q.CreditedAt < before)
                         || (q.SdkPaymentId == null && q.ExpiresAt < before))
             .ExecuteDeleteAsync(cancellationToken);
-    }
-
-    private static bool IsUniqueViolation(Exception exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-                return true;
-        }
-
-        return false;
     }
 }

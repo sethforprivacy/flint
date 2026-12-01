@@ -209,6 +209,18 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
         if (FailSendWith is not null)
             throw FailSendWith;
 
+        // A BOLT11 settles once: the service provider answers a send naming an invoice this wallet already
+        // paid with the earlier payment, and spends nothing. The real SDK's Lightning payment ids are opaque
+        // and are not the idempotency key we sent, so the client's "did an earlier attempt already send
+        // this?" probe can miss exactly this payment — the duplicate-claim record is what has to catch it.
+        if (Payments.FirstOrDefault(p => p.Direction is SparkPaymentDirection.Send
+                && p.Bolt11 == bolt11
+                && p.Status is SparkPaymentStatus.Completed or SparkPaymentStatus.Pending)
+            is { } alreadyPaid)
+        {
+            return new SparkSendResult(alreadyPaid, NextQuote, null);
+        }
+
         var payment = NextSendResult ?? new SparkPayment(
             // The real SDK adopts the idempotency key as the payment id.
             idempotencyKey,
@@ -718,6 +730,13 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
     public long CrossChainFeeBps { get; set; } = 34;
 
     /// <summary>
+    /// When set, the quote's <c>AmountInSats</c> is this rather than the computed overpay: a provider answering
+    /// zero (or a negative) for what the send takes out of the wallet, while still naming a delivery. The value
+    /// guard's debited side is the only thing that can catch the shape, so a test must be able to ask for it.
+    /// </summary>
+    public long? CrossChainAmountInSatsOverride { get; set; }
+
+    /// <summary>
     /// How far the source leg is overpaid, in basis points, floored at 50 satoshi.
     /// </summary>
     /// <remarks>
@@ -932,6 +951,8 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
                 // The source leg is overpaid to absorb the fee and slippage: max(50 bps, ~50 sats), as measured.
                 amountInSats = bitcoin.Sats + Math.Max(50, bitcoin.Sats * CrossChainOverpayBps / 10_000);
                 assetAmountIn = new BigInteger(amountInSats) * CrossChainRate.Numerator / CrossChainRate.Denominator;
+                // The hazard knob, applied after the honest answer is computed so the default is unchanged.
+                amountInSats = CrossChainAmountInSatsOverride ?? amountInSats;
                 break;
 
             case SparkSendAmount.Token token:

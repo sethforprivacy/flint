@@ -61,11 +61,17 @@ public class EfOutgoingPaymentStore : IOutgoingPaymentStore
                 await context.SaveChangesAsync(cancellationToken);
                 return created;
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex))
             {
                 // Another caller inserted the same payment hash between the update and the insert. Fall
                 // through to the read below, which returns their row; losing this attempt's increment is
                 // immaterial next to reporting the wrong ReportedAt.
+                //
+                // Only the unique violation. Any other failure — a dropped connection, a lock timeout, a
+                // full disk — must propagate rather than fall through: the synthesized row at the bottom is
+                // an in-memory fiction with ReportedAt = null, and a caller that read it as "recorded
+                // durably" would send the payment, never notice the write had failed, and leave a second
+                // claim on the same invoice refusable only by the service provider's own deduplication.
                 context.ChangeTracker.Clear();
             }
         }

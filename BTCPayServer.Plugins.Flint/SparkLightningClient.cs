@@ -574,8 +574,24 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 }
 
                 var response = ToPayResponse(result.Payment!, parsed.PaymentHash);
-                await MarkReportedIfSentAsync(parsed.PaymentHash, response.Result, now, cancellation)
-                    .ConfigureAwait(false);
+                if (!await MarkReportedIfSentAsync(parsed.PaymentHash, response.Result, now).ConfigureAwait(false))
+                {
+                    // The send answered, but the right to report this payment was claimed by an earlier
+                    // attempt: the service provider had already settled this BOLT11 and handed back that
+                    // payment rather than making a new one — the probe above can miss exactly this, because
+                    // a Lightning payment's id is opaque and not the idempotency key we sent. A BOLT11
+                    // settles once, so this obligation is a repeat and answering Ok would mark a second
+                    // payout Completed off a single payment.
+                    _logger.LogError(
+                        "Store {StoreId}: refusing a repeat payment of invoice {PaymentHash}. The send came back "
+                        + "with a payment this wallet had already reported (first asked at {FirstAttemptAt}, "
+                        + "{AttemptCount} attempts) and a Lightning invoice cannot be paid twice. If this is a "
+                        + "genuine second payout, it needs a new invoice",
+                        _storeId, parsed.PaymentHash, attempt.FirstAttemptAt, attempt.AttemptCount);
+                    return new PayResponse(PayResult.Error,
+                        "This invoice has already been paid by this wallet. A Lightning invoice cannot be paid "
+                        + "twice; a second payout needs a new invoice.");
+                }
                 return response;
             }
             catch (Exception ex)
@@ -600,7 +616,9 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 _logger.LogWarning(ex,
                     "Store {StoreId}: Lightning payment failed ({Reason}); reporting {Result}",
                     _storeId, SparkErrors.Describe(ex), result);
-                await MarkReportedIfSentAsync(parsed.PaymentHash, result, now, cancellation).ConfigureAwait(false);
+                // The answer stands whatever the record says — Unknown must reach BTCPay as Unknown — so the
+                // claim's outcome is bookkeeping here, not a decision.
+                _ = await MarkReportedIfSentAsync(parsed.PaymentHash, result, now).ConfigureAwait(false);
                 return new PayResponse(result, SparkErrors.Describe(ex));
             }
         }
@@ -610,15 +628,6 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
         }
     }
 
-    /// <summary>
-    /// Claims the right to report a payment, for any outcome that is not a definite "nothing was sent".
-    /// </summary>
-    /// <remarks>
-    /// <c>Unknown</c> counts as reported: the send may be in flight, BTCPay will leave the payout
-    /// <c>InProgress</c> and resolve it through <see cref="GetPayment"/>, and if it did land then a later claim
-    /// naming the same invoice must be refused. <c>Error</c> deliberately does not, so a retry after a definite
-    /// refusal is unimpeded.
-    /// </remarks>
     /// <summary>
     /// The "did an earlier attempt already send this?" probe, with its failures marked as pre-send.
     /// </summary>
@@ -641,18 +650,35 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
         }
     }
 
-    private async Task MarkReportedIfSentAsync(
+    /// <summary>
+    /// Claims the right to report a payment, for any outcome that is not a definite "nothing was sent".
+    /// </summary>
+    /// <returns>
+    /// True when this attempt may report its answer to BTCPay: it claimed the reporting right, or the
+    /// result claims nothing, or the store could not be reached and the payment may have landed either
+    /// way. False when the right was already claimed — the payment this attempt is holding was reported
+    /// by an earlier attempt, so this obligation is a repeat.
+    /// </returns>
+    /// <remarks>
+    /// <c>Unknown</c> counts as reported: the send may be in flight, BTCPay will leave the payout
+    /// <c>InProgress</c> and resolve it through <see cref="GetPayment"/>, and if it did land then a later claim
+    /// naming the same invoice must be refused. <c>Error</c> deliberately does not, so a retry after a definite
+    /// refusal is unimpeded. The record is written on <see cref="CancellationToken.None"/>: the send itself is
+    /// not cancellable, and the one HTTP caller that started it hanging up mid-request must not cost the
+    /// wallet the only durable record that makes a second claim refusable.
+    /// </remarks>
+    private async Task<bool> MarkReportedIfSentAsync(
         string paymentHash,
         PayResult result,
-        DateTimeOffset now,
-        CancellationToken cancellation)
+        DateTimeOffset now)
     {
         if (result is not (PayResult.Ok or PayResult.Unknown))
-            return;
+            return true;
 
         try
         {
-            await _outgoingStore.TryMarkReportedAsync(_storeId, paymentHash, now, cancellation)
+            return await _outgoingStore
+                .TryMarkReportedAsync(_storeId, paymentHash, now, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -663,6 +689,7 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 "Store {StoreId}: paid {PaymentHash} but could not record that it was reported. A second payout "
                 + "naming this invoice would not be refused",
                 _storeId, paymentHash);
+            return true;
         }
     }
 

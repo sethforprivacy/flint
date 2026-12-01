@@ -748,6 +748,35 @@ public class SparkLightningClientTests
     }
 
     [Fact]
+    public async Task Pay_refuses_a_second_claim_even_when_the_probe_misses_the_earlier_payment()
+    {
+        // The probe answers by idempotency key, but the real SDK adopts that key only for cooperative exits
+        // — a Lightning send's payment id is opaque and not the key we sent, so the probe can miss a payment
+        // this wallet already made. The service provider still settles a BOLT11 once and hands the earlier
+        // payment back, and the claim on that answer used to be the one place the duplicate-claim record was
+        // not consulted: the second payout answered Ok, and two payouts were marked Completed off one
+        // payment.
+        var harness = Create();
+        // An opaque payment id, as the real SDK mints for Lightning sends: not the idempotency key.
+        harness.Sdk.NextSendResult = CompletedSend("opaque-sdk-id-1");
+
+        var first = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+        Assert.Equal(PayResult.Ok, first.Result);
+
+        var second = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+
+        // Error, not Ok, and for the same reason as the probe-hit case above: the payout returns to
+        // AwaitingPayment where a human sees it, rather than a second obligation vanishing into a payment
+        // that discharged the first.
+        Assert.Equal(PayResult.Error, second.Result);
+        Assert.Contains("already been paid", second.ErrorDetail);
+        // The provider settled the invoice once: the second attempt reached it and was handed the earlier
+        // payment, spending nothing.
+        Assert.Equal(2, harness.Sdk.SendCalls.Count);
+        Assert.Single(harness.Sdk.Payments, p => p.Bolt11 == Bolt11);
+    }
+
+    [Fact]
     public async Task Two_concurrent_pays_of_one_invoice_send_once_and_only_one_reports_success()
     {
         // Audit finding PaymentFlow F1. The sequential case above was always safe, because the second Pay's
