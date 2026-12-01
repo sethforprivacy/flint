@@ -34,12 +34,18 @@
         }
         else
         {
+            @*
+                Names written out for the same reason as the sweep step's: `asp-for="@setup.X"` would post
+                `setup.EnableStablecoins`, which the action's `SparkSetupViewModel` parameter never binds.
+            *@
             <div class="form-group mb-0">
                 <div class="form-check">
-                    <input asp-for="@setup.EnableStablecoins" type="checkbox" class="form-check-input"
-                           id="SparkSetupEnableStablecoins" />
-                    <label asp-for="@setup.EnableStablecoins" class="form-check-label"
-                           for="SparkSetupEnableStablecoins"></label>
+                    <input name="EnableStablecoins" type="checkbox" value="true" class="form-check-input"
+                           id="SparkSetupEnableStablecoins" checked="@(setup.EnableStablecoins ? "checked" : null)" />
+                    <input name="EnableStablecoins" type="hidden" value="false" />
+                    <label class="form-check-label" for="SparkSetupEnableStablecoins">
+                        Also accept USDC and USDT, received as bitcoin
+                    </label>
                 </div>
             </div>
         }
