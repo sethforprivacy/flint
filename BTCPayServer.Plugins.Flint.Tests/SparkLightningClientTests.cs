@@ -777,6 +777,35 @@ public class SparkLightningClientTests
     }
 
     [Fact]
+    public async Task A_retry_under_a_stale_claim_reports_its_own_payment_rather_than_refusing_it()
+    {
+        // Attempt 1's send never reached the provider, but its Unknown consumed the right to report —
+        // that is what an indeterminate outcome must do, because the send may have landed. Attempt 2 —
+        // a fresh payout on the same BOLT11 after the first was cancelled — sends for real, and the
+        // send used to be refused after the fact: the sats left, and BTCPay was told this wallet never
+        // paid them. The payment an attempt makes on its own round trip is recognisable as its own —
+        // it postdates the attempt's start — and is reported as this attempt's answer.
+        var harness = Create();
+        harness.Sdk.FailSendWith = new TimeoutException("network");
+        Assert.Equal(PayResult.Unknown, (await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct)).Result);
+        Assert.NotNull(harness.Outgoing.Records[(StoreId, Hash)].ReportedAt);
+
+        harness.Sdk.FailSendWith = null;
+        // The provider's answer for this attempt's own send. The fake's instant send makes the
+        // payment's clock reading and the attempt's the same tick, so the timestamp is explicit — a
+        // real provider creates the payment on a round trip the attempt started.
+        harness.Sdk.NextSendResult = CompletedSend(SparkLightningClient.DeriveIdempotencyKey(Hash))
+            with { Timestamp = DateTimeOffset.UtcNow.AddSeconds(5) };
+
+        var second = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+
+        Assert.Equal(PayResult.Ok, second.Result);
+        // One payment exists, made by the second attempt; the first attempt's send never left.
+        Assert.Single(harness.Sdk.Payments);
+        Assert.Equal(2, harness.Sdk.SendCalls.Count);
+    }
+
+    [Fact]
     public async Task Two_concurrent_pays_of_one_invoice_send_once_and_only_one_reports_success()
     {
         // Audit finding PaymentFlow F1. The sequential case above was always safe, because the second Pay's

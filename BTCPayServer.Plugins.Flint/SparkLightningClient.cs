@@ -483,15 +483,18 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
         // requirement.
         var totalAmountSats = explicitAmountSats ?? parsed.AmountMsat!.Value / 1000;
         var idempotencyKey = DeriveIdempotencyKey(parsed.PaymentHash);
-        var now = DateTimeOffset.UtcNow;
 
         // Everything from here to the end of the method is one invoice's turn. See PayLocks: the probe and the
         // send have to be indivisible or two callers both pass the probe and both send. Registration is inside
         // the lock too, so `attempt` is read after any concurrent attempt has finished rather than before it.
+        // `now` is taken inside the lock for the same reason: it is the line between a payment this attempt
+        // made and one an earlier attempt left behind — see the send path below — and a caller that queued on
+        // the lock must not carry a "now" from before the attempt it waited on.
         var payLock = PayLockFor(_storeId, parsed.PaymentHash);
         await payLock.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
+            var now = DateTimeOffset.UtcNow;
             OutgoingPaymentRecord attempt;
             try
             {
@@ -524,7 +527,7 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 if (existing is { Direction: SparkPaymentDirection.Send, Status: SparkPaymentStatus.Completed or SparkPaymentStatus.Pending })
                 {
                     if (attempt.ReportedAt is null &&
-                        await _outgoingStore.TryMarkReportedAsync(_storeId, parsed.PaymentHash, now, cancellation)
+                        await _outgoingStore.TryMarkReportedAsync(_storeId, parsed.PaymentHash, now, CancellationToken.None)
                             .ConfigureAwait(false))
                     {
                         _logger.LogInformation(
@@ -576,21 +579,38 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
                 var response = ToPayResponse(result.Payment!, parsed.PaymentHash);
                 if (!await MarkReportedIfSentAsync(parsed.PaymentHash, response.Result, now).ConfigureAwait(false))
                 {
-                    // The send answered, but the right to report this payment was claimed by an earlier
-                    // attempt: the service provider had already settled this BOLT11 and handed back that
-                    // payment rather than making a new one — the probe above can miss exactly this, because
-                    // a Lightning payment's id is opaque and not the idempotency key we sent. A BOLT11
-                    // settles once, so this obligation is a repeat and answering Ok would mark a second
-                    // payout Completed off a single payment.
-                    _logger.LogError(
-                        "Store {StoreId}: refusing a repeat payment of invoice {PaymentHash}. The send came back "
-                        + "with a payment this wallet had already reported (first asked at {FirstAttemptAt}, "
-                        + "{AttemptCount} attempts) and a Lightning invoice cannot be paid twice. If this is a "
-                        + "genuine second payout, it needs a new invoice",
+                    // A claim on this invoice exists, and the send answered. Which payment the provider
+                    // handed back decides whether this obligation is a repeat. A payment created on this
+                    // attempt's round trip postdates the attempt's own start — the provider cannot answer
+                    // with a payment made before it was asked — while the answer for a BOLT11 it had
+                    // already settled is the earlier payment, created before this attempt began (the probe
+                    // above can miss exactly that, because a Lightning payment's id is opaque and not the
+                    // idempotency key we sent). So: a payment of this attempt's own is reported as this
+                    // attempt's answer — the claim it lands under was consumed by an earlier attempt whose
+                    // send never reached the provider, an Unknown that took the right to report without
+                    // paying anything, and refusing now would spend the payer's sats and then tell BTCPay
+                    // this wallet never paid them. Anything older is the payment the claim was about: a
+                    // BOLT11 settles once, and answering Ok would mark a second payout Completed off a
+                    // single payment.
+                    if (result.Payment.Timestamp <= now)
+                    {
+                        _logger.LogError(
+                            "Store {StoreId}: refusing a repeat payment of invoice {PaymentHash}. The send came back "
+                            + "with a payment this wallet had already reported (first asked at {FirstAttemptAt}, "
+                            + "{AttemptCount} attempts) and a Lightning invoice cannot be paid twice. If this is a "
+                            + "genuine second payout, it needs a new invoice",
+                            _storeId, parsed.PaymentHash, attempt.FirstAttemptAt, attempt.AttemptCount);
+                        return new PayResponse(PayResult.Error,
+                            "This invoice has already been paid by this wallet. A Lightning invoice cannot be paid "
+                            + "twice; a second payout needs a new invoice.");
+                    }
+
+                    _logger.LogInformation(
+                        "Store {StoreId}: invoice {PaymentHash} was paid by this attempt under a claim an earlier "
+                        + "attempt's indeterminate outcome had already consumed (first asked at {FirstAttemptAt}, "
+                        + "{AttemptCount} attempts); the payment is this attempt's own, so its answer is the honest "
+                        + "one",
                         _storeId, parsed.PaymentHash, attempt.FirstAttemptAt, attempt.AttemptCount);
-                    return new PayResponse(PayResult.Error,
-                        "This invoice has already been paid by this wallet. A Lightning invoice cannot be paid "
-                        + "twice; a second payout needs a new invoice.");
                 }
                 return response;
             }
