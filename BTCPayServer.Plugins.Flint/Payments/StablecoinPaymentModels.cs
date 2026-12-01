@@ -52,6 +52,9 @@ public class StablecoinActiveQuote
     /// <summary>The plugin's own id for the quote.</summary>
     public string QuoteId { get; set; } = null!;
 
+    /// <summary>Which stablecoin this quote is for — USDC or USDT — so a checkout holding both can tell them apart.</summary>
+    public string Asset { get; set; } = null!;
+
     public string Chain { get; set; } = null!;
 
     public string ChainName { get; set; } = null!;
