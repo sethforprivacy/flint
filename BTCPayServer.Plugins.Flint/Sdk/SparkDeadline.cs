@@ -20,6 +20,14 @@ namespace BTCPayServer.Plugins.Flint.Sdk;
 /// until it fires. And an abandoned task's exception is observed, because otherwise a later fault surfaces as
 /// an unobserved task exception with no context, long after the call site is gone.
 /// </para>
+/// <para>
+/// <b>Cancellation is not a timeout, and does not answer as one.</b> When the caller's token fires — a host
+/// shutdown, a store removed mid-pass — the wait ends with neither answer, and the cancellation propagates
+/// instead: a <c>null</c>/<c>false</c> would have the caller log a false timeout and move on to its next unit of
+/// work against a token that is already cancelled, so a shutdown pass kept starting fresh SDK calls. The
+/// abandoned call is observed exactly as a timed-out one is. Callers that loop pass their token so this is the
+/// one exit that needs no deadline of its own, and rethrow the cancellation where the loop lives.
+/// </para>
 /// </remarks>
 internal static class SparkDeadline
 {
@@ -30,7 +38,9 @@ internal static class SparkDeadline
     /// <remarks>
     /// <typeparamref name="TResult"/> is not declared nullable on the parameter so that both a
     /// <c>Task&lt;T&gt;</c> and a <c>Task&lt;T?&gt;</c> bind without a cast at the call site; a null return
-    /// always means the deadline passed, which is exactly what callers need to distinguish.
+    /// always means the deadline passed, which is exactly what callers need to distinguish. Cancellation of
+    /// <paramref name="cancellationToken"/> throws <see cref="OperationCanceledException"/> rather than
+    /// answering, so a null is never a disguised shutdown.
     /// </remarks>
     internal static async Task<TResult?> OrNullAsync<TResult>(
         Task<TResult> task,
@@ -54,7 +64,9 @@ internal static class SparkDeadline
     /// The non-generic sibling of <see cref="OrNullAsync{TResult}"/>, for a unit-returning call whose only
     /// interesting answer is whether it finished. It propagates the task's exception when the task won, so a
     /// caller's own error handling still sees it; an abandoned task's exception is observed instead, because by
-    /// then there is nobody left to hand it to.
+    /// then there is nobody left to hand it to. Cancellation of <paramref name="cancellationToken"/> throws
+    /// <see cref="OperationCanceledException"/> rather than answering false, so a false is never a disguised
+    /// shutdown.
     /// </remarks>
     internal static async Task<bool> OrTimeoutAsync(
         Task task,
@@ -99,6 +111,13 @@ internal static class SparkDeadline
         }
 
         Observe(task);
+
+        // The caller asked to stop, which is not what a deadline is for. Checked after the race rather than by
+        // testing the timer's own state: a token that fires just as the deadline legitimately passes is a caller
+        // that wants out either way, and a timer cancelled through the linked token is indistinguishable from
+        // one that fired. Testing here covers both without a second race window.
+        cancellationToken.ThrowIfCancellationRequested();
+
         onTimeout();
         return false;
     }

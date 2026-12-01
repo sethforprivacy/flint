@@ -12,6 +12,7 @@ using BTCPayServer.Client;
 using BTCPayServer.Data;
 using BTCPayServer.Models.StoreViewModels;
 using BTCPayServer.Plugins.Flint.Data;
+using BTCPayServer.Plugins.Flint.Filters;
 using BTCPayServer.Plugins.Flint.Models;
 using BTCPayServer.Plugins.Flint.Sdk;
 using BTCPayServer.Plugins.Flint.Services;
@@ -78,6 +79,7 @@ namespace BTCPayServer.Plugins.Flint.Controllers;
 // Stated rather than inherited. Every POST here changes money-handling configuration, and CSRF protection
 // resting on a framework-wide default is protection nobody can see when reading this file.
 [AutoValidateAntiforgeryToken]
+[SparkUnhandledExceptionFilter]
 public class SparkController : Controller
 {
     private readonly ISparkStoreSettingsStore _settingsStore;

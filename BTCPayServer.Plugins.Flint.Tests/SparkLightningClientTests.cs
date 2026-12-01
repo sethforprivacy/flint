@@ -748,6 +748,59 @@ public class SparkLightningClientTests
     }
 
     [Fact]
+    public async Task Pay_refuses_a_second_claim_even_when_the_probe_misses_the_earlier_payment()
+    {
+        // One component of the guard is id-keyed, but the real SDK adopts that key only for cooperative exits
+        // — a Lightning send's payment id is opaque and not the key we sent, so the probe can miss a payment
+        // this wallet already made. The payment hash is the one identity it cannot hide: a scan by hash
+        // finds the payment before anything is sent, and the second claim is refused without a second
+        // round trip at the provider.
+        var harness = Create();
+        // An opaque payment id, as the real SDK mints for Lightning sends: not the idempotency key.
+        harness.Sdk.NextSendResult = CompletedSend("opaque-sdk-id-1");
+
+        var first = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+        Assert.Equal(PayResult.Ok, first.Result);
+
+        var second = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+
+        // Error, not Ok, and for the same reason as the probe-hit case above: the payout returns to
+        // AwaitingPayment where a human sees it, rather than a second obligation vanishing into a payment
+        // that discharged the first.
+        Assert.Equal(PayResult.Error, second.Result);
+        Assert.Contains("already been paid", second.ErrorDetail);
+        // The provider was reached exactly once: the scan refused the second claim before the send.
+        Assert.Single(harness.Sdk.SendCalls);
+        Assert.Single(harness.Sdk.Payments, p => p.Bolt11 == Bolt11);
+    }
+
+    [Fact]
+    public async Task A_retry_under_a_stale_claim_reports_its_own_payment_rather_than_refusing_it()
+    {
+        // Attempt 1's send never reached the provider, but its Unknown consumed the right to report —
+        // that is what an indeterminate outcome must do, because the send may have landed. Attempt 2 —
+        // a fresh payout on the same BOLT11 after the first was cancelled — asks the hash scan, which
+        // finds nothing because nothing was ever sent, and then sends for real. The send used to be
+        // refused after the fact: the sats left, and BTCPay was told this wallet never paid them. The
+        // payment an attempt makes on its own round trip is recognisable as its own — it cannot be
+        // older than the attempt that asked for it — and is reported as this attempt's answer.
+        var harness = Create();
+        harness.Sdk.FailSendWith = new TimeoutException("network");
+        Assert.Equal(PayResult.Unknown, (await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct)).Result);
+        Assert.NotNull(harness.Outgoing.Records[(StoreId, Hash)].ReportedAt);
+
+        harness.Sdk.FailSendWith = null;
+
+        var second = await harness.Client.Pay(Bolt11, new PayInvoiceParams(), Ct);
+
+        Assert.Equal(PayResult.Ok, second.Result);
+        // One payment exists, made by the second attempt after the scan found nothing; the first
+        // attempt's send never left.
+        Assert.Single(harness.Sdk.Payments);
+        Assert.Equal(2, harness.Sdk.SendCalls.Count);
+    }
+
+    [Fact]
     public async Task Two_concurrent_pays_of_one_invoice_send_once_and_only_one_reports_success()
     {
         // Audit finding PaymentFlow F1. The sequential case above was always safe, because the second Pay's

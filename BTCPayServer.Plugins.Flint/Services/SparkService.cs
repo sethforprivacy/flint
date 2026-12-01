@@ -348,6 +348,13 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
                                 storeId, declined);
                         }
                     }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // The host is stopping mid-startup. Not a per-store error line for what is the host's own
+                        // doing, and no further store is started: each remaining connect would throw this same
+                        // cancellation the moment it was asked to wait.
+                        throw;
+                    }
                     catch (Exception ex) when (SparkErrors.IsStorageFromNewerVersion(ex))
                     {
                         // Not a configuration problem, and the generic line below would say it is: the
@@ -577,18 +584,32 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
             // holds, so the wait is bounded rather than trusted.
             var connect = _sdkClientFactory.ConnectAsync(options, events.Writer, cancellationToken);
             var deadline = ConnectDeadline;
-            sdk = await SparkDeadline.OrNullAsync(
-                    connect,
-                    deadline,
-                    () => _logger.LogError(
-                        "Store {StoreId}: connecting its Spark wallet exceeded {Seconds}s, so it was abandoned and "
-                        + "the store was left without a running wallet. BTCPay itself started normally. No SDK call "
-                        + "can be cancelled, so the connect is still running and whatever it produces will be shut "
-                        + "down; nothing will be started on this wallet until the store is reconfigured or the "
-                        + "server is restarted",
-                        storeId, deadline.TotalSeconds),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                sdk = await SparkDeadline.OrNullAsync(
+                        connect,
+                        deadline,
+                        () => _logger.LogError(
+                            "Store {StoreId}: connecting its Spark wallet exceeded {Seconds}s, so it was abandoned and "
+                            + "the store was left without a running wallet. BTCPay itself started normally. No SDK call "
+                            + "can be cancelled, so the connect is still running and whatever it produces will be shut "
+                            + "down; nothing will be started on this wallet until the store is reconfigured or the "
+                            + "server is restarted",
+                            storeId, deadline.TotalSeconds),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Shutdown raced the connect. The connect cannot be cancelled and still owns the storage claim,
+                // so it takes the same late-cleanup route as a timeout — the finally below would otherwise
+                // dispose the claim out from under a wallet that is still connecting, and its SDK handle would
+                // never be released. The cancellation itself propagates: the caller's loop must not go on
+                // starting the stores behind this one against a token that is already cancelled.
+                handedOff = true;
+                AbandonConnect(storeId, connect, events, storageLock);
+                throw;
+            }
 
             if (sdk is null)
             {
@@ -2000,6 +2021,13 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
 
             return confirmed;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The store is going away. Matches the deadline's own contract — the queue behind this call is
+            // being torn down, and handing the event payload downstream as though it had been confirmed
+            // would only start more work against the same cancelled token.
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex,
@@ -2772,13 +2800,15 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
                         {
                             await handler(envelope).ConfigureAwait(false);
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             // One bad event must not kill this store's loop; killing it would silently stop
                             // event-driven settlement for the store until the next reconciliation pass.
                             logger.LogError(ex,
                                 "Store {StoreId}: failed to process a Spark {Kind} event", StoreId, envelope.Kind);
                         }
+                        // Cancellation from teardown is not an event failure: it falls through to the
+                        // outer catch, rather than an error line per drained event.
                     }
                 }
                 catch (OperationCanceledException)

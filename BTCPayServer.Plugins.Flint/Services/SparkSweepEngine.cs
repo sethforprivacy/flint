@@ -120,8 +120,12 @@ public sealed record SweepPreview(
 /// <item><description><b>Economics before addresses.</b> The minimum-sweep floor is checked before a destination
 /// is resolved, so a store that is not worth sweeping does not burn an address from its wallet on every
 /// pass.</description></item>
-/// <item><description><b>Quote, then check the guards.</b> Coop-exit fees are flat — 1,950–2,430 sats on regtest
-/// regardless of amount — so the fee ceiling is the difference between a 1% sweep and a 40% one.</description></item>
+/// <item><description><b>Quote, then check the guards, and only then reserve the address.</b> Coop-exit fees are
+/// flat — 1,950–2,430 sats on regtest regardless of amount — so the fee ceiling is the difference between a
+/// 1% sweep and a 40% one. The destination is resolved without consuming an address for the quote; the
+/// reservation that rotates the wallet's next deposit address happens only once every refusal has been
+/// ruled out, because a store parked on a refusal runs this pass every couple of minutes and must not burn
+/// its address gap on refusals that send nothing.</description></item>
 /// <item><description><b>Persist the record, with its idempotency key, before the send.</b> This is the
 /// crash-safety primitive. If the process dies anywhere after this line, step 2 of the next pass can find out
 /// what happened.</description></item>
@@ -580,22 +584,30 @@ public sealed class SparkSweepEngine
                 .ConfigureAwait(false);
         }
 
-        // reserve: true — this is a real sweep, so the address is reserved and labelled, and therefore rotated.
-        var resolution = await _destinations
-            .ResolveAsync(storeId, sweep, reserve: true, cancellationToken)
+        // Step 5. Resolve the destination without consuming it — reserve: false peeks at the store wallet's
+        // next unused address, which is all a fee quote needs (same account and derivation feature, so the
+        // script type — and therefore the SDK's dust floor — match what a real sweep would use).
+        //
+        // The reservation deliberately comes *after* the quote and the guard below, not before: a store
+        // parked on a fee-above-limit or dust refusal runs this pass every couple of minutes, and reserving
+        // on each one burns a fresh deposit address from the wallet's gap — thirty an hour, past the twenty
+        // address BIP44/84 gap limit in well under a day, which breaks external and hardware wallet
+        // recovery discovery. A refusal row needs an address to name, and the peeked one names it fine.
+        var peeked = await _destinations
+            .ResolveAsync(storeId, sweep, reserve: false, cancellationToken)
             .ConfigureAwait(false);
-        if (resolution.Destination is not { } destination)
+        if (peeked.Destination is not { } destination)
         {
             return await RefuseAsync(
                     storeId, trigger, sweep,
                     new SweepRefusal(
                         SweepRefusalCode.NoDestination,
-                        resolution.RefusalReason ?? "This store has no usable sweep destination."),
+                        peeked.RefusalReason ?? "This store has no usable sweep destination."),
                     null, balance, plan.AmountSats, 0, cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        // Step 5. A pre-flight quote, so an economic or dust refusal is decided before a record exists — which is
+        // Step 6. A pre-flight quote, so an economic or dust refusal is decided before a record exists — which is
         // what lets refusals be de-duplicated instead of accumulating a row every couple of minutes. It costs a
         // second `PrepareSendPayment`; the quote the send commits to is its own, obtained moments later.
         SparkOnchainQuote quote;
@@ -628,6 +640,28 @@ public sealed class SparkSweepEngine
                     cancellationToken)
                 .ConfigureAwait(false);
         }
+
+        // Step 7, and the last thing before the record: this is a real sweep, so the address is reserved and
+        // labelled, and therefore rotated — the proven Boltz pattern. It happens here rather than at the top
+        // because every refusal above costs no address at all, and the one race it opens — the wallet's next
+        // unused address moving between the peek and this reserve — is what the pre-flight quote never
+        // depended on: the send takes its own quote against the address it is actually given, same account
+        // and script type, and the fee does not depend on which address of the two it lands on.
+        var resolution = await _destinations
+            .ResolveAsync(storeId, sweep, reserve: true, cancellationToken)
+            .ConfigureAwait(false);
+        if (resolution.Destination is not { } reserved)
+        {
+            return await RefuseAsync(
+                    storeId, trigger, sweep,
+                    new SweepRefusal(
+                        SweepRefusalCode.NoDestination,
+                        resolution.RefusalReason ?? "This store's Bitcoin wallet did not provide an address in "
+                            + "time for this sweep; it will be retried."),
+                    destination, balance, plan.AmountSats, quote.FeeSats, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        destination = reserved;
 
         // Step 6, and the point of no return: from here on the sweep may have happened, so it must be on record
         // with the key that can prove it either way.
@@ -1336,8 +1370,15 @@ public sealed class SparkSweepEngine
                 return null;
         }
 
+        // Not "nothing to check": a quote that says the send takes nothing out of the wallet (a zero
+        // <c>amountIn</c>, a degenerate token amount) cannot be priced against what it delivers, and waving it
+        // through is exempting the one quote whose debit side is most obviously wrong. Same refusal as an
+        // unconvertible value: the guard cannot vouch for it, so it does not send.
         if (debitedUsd <= 0)
-            return null;
+            return new SweepRefusal(
+                SweepRefusalCode.CrossChainValueUnverifiable,
+                "The quote says this sweep takes nothing out of the wallet, which is not a sweep this plugin can "
+                + "price-check. Nothing was sent.");
 
         var lossPercent = (double)((debitedUsd - deliveredUsd) / debitedUsd) * 100d;
         if (lossPercent <= MaxCrossChainValueLossPercent)
@@ -1397,16 +1438,26 @@ public sealed class SparkSweepEngine
             + "convert to a dollar value, so it cannot be checked for sane pricing and nothing was sent.",
             direction, baseUnits, decimals));
 
-    private static decimal? ToDecimal(BigInteger baseUnits, uint decimals)
+    /// <summary>
+    /// A base-unit amount as a dollar figure, or null when it cannot honestly be one.
+    /// </summary>
+    /// <remarks>
+    /// Null, not zero: zero already means "the quote-shape check refused this before we got here", and a caller
+    /// reading an overflowed value as zero would skip its check exactly when the number is at its most absurd.
+    /// Callers must refuse on null. Rejected rather than clamped: a route claiming more than 28 decimals
+    /// computes every value against a wrong scale — overstating it by <c>10^(decimals-28)</c>, the opposite of
+    /// the absurdity this guard exists to notice — and a negative base amount is not a value at all.
+    /// </remarks>
+    internal static decimal? ToDecimal(BigInteger baseUnits, uint decimals)
     {
-        var scale = BigInteger.Pow(10, (int)Math.Min(decimals, 28));
+        if (decimals > 28 || baseUnits.Sign < 0)
+            return null;
+
+        var scale = BigInteger.Pow(10, (int)decimals);
         var whole = BigInteger.DivRem(baseUnits, scale, out var fraction);
 
-        // Guarded against decimal overflow, which an 18-decimal token reaches for quite ordinary sums. Null,
-        // not zero: zero already means "the quote-shape check refused this before we got here", and a caller
-        // reading an overflowed value as zero would skip its check exactly when the number is at its most
-        // absurd. Callers must refuse on null.
-        if (whole > new BigInteger(decimal.MaxValue / 2))
+        // Guarded against decimal overflow, which an 18-decimal token reaches for quite ordinary sums.
+        if (whole > new BigInteger(decimal.MaxValue / 2) || whole < new BigInteger(decimal.MinValue / 2))
             return null;
 
         return (decimal)whole + ((decimal)fraction / (decimal)scale);

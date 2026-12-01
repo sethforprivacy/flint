@@ -62,6 +62,12 @@ internal static class SetupTabViewRenderer
     /// <summary>The compiled item path the Razor compiler recorded for the tab partial.</summary>
     public const string TabItemPath = "/Views/Shared/Spark/LNPaymentMethodSetupTab.cshtml";
 
+    /// <summary>The compiled item path the Razor compiler recorded for the sweep setup-step partial.</summary>
+    public const string SweepSetupStepItemPath = "/Views/Shared/Spark/SparkSweepSetupStep.cshtml";
+
+    /// <summary>The compiled item path the Razor compiler recorded for the stablecoin setup-step partial.</summary>
+    public const string StablecoinSetupStepItemPath = "/Views/Shared/Spark/SparkStablecoinSetupStep.cshtml";
+
     /// <summary>
     /// Executes the compiled <c>LNPaymentMethodSetupTabhead</c> page over the given authorisation and
     /// model, and returns everything it wrote.
@@ -81,6 +87,78 @@ internal static class SetupTabViewRenderer
         string? authorisedStoreId,
         string modelStoreId) =>
         RenderAsync(TabItemPath, service, authorisedStoreId, modelStoreId);
+
+    /// <summary>
+    /// Executes one of the compiled <c>spark-setup-post-body</c> setup-step partials over the given model,
+    /// and returns everything it wrote.
+    /// </summary>
+    /// <remarks>
+    /// The setup steps take the setup view model as their model through the extension point that renders
+    /// them, and the interesting thing a test can pin about them is the exact form-field names they emit:
+    /// <c>asp-for</c> against a local variable names the field after the whole expression —
+    /// <c>setup.EnableSweeping</c> — which the action's plain <c>SparkSetupViewModel</c> parameter never
+    /// binds, and the merchant's choice posts into the void. What executes here is the real compiled page
+    /// with the real tag-helper machinery behind it, so the names asserted are the names a browser posts.
+    /// </remarks>
+    public static async Task<string> RenderSetupStepAsync(
+        string compiledItemPath,
+        object model,
+        StablecoinPaymentService? stablecoins = null)
+    {
+        var pageType = typeof(SparkPlugin).Assembly
+            .GetTypes()
+            .Single(t => t.GetCustomAttributes<RazorCompiledItemMetadataAttribute>()
+                .Any(m => m.Key == "Identifier" && m.Value == compiledItemPath));
+        var page = (RazorPageBase)Activator.CreateInstance(pageType)!;
+
+        // The page's model type is whatever its RazorPage<T> base declares: object for a partial with no
+        // @model, the view model where it has one. The view data dictionary has to match it exactly, or
+        // the assignment below is an InvalidCastException at render time rather than a compile error.
+        var modelType = pageType.BaseType!.GetGenericArguments()[0];
+        var viewData = (ViewDataDictionary)Activator.CreateInstance(
+            typeof(ViewDataDictionary<>).MakeGenericType(modelType),
+            new EmptyModelMetadataProvider(),
+            new ModelStateDictionary())!;
+        viewData.Model = model;
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.RequestServices = new ServiceCollection()
+            .AddSingleton<ITagHelperFactory>(CreateDefaultTagHelperFactory())
+            .AddSingleton<IViewBufferScope>(CreateViewBufferScope())
+            .AddSingleton(new ContentSecurityPolicies())
+            .AddSingleton<IAuthorizationService, GrantAllAuthorizationService>()
+            .AddSingleton<IHttpContextAccessor>(new FixedHttpContextAccessor(httpContext))
+            .AddSingleton<IHtmlGenerator, LinkBuildingHtmlGenerator>()
+            .BuildServiceProvider();
+
+        var writer = new StringWriter(CultureInfo.InvariantCulture);
+        var viewContext = new ViewContext
+        {
+            HttpContext = httpContext,
+            RouteData = new RouteData(),
+            ViewData = viewData,
+            Writer = writer,
+        };
+        SetPageProperty(page, "ViewContext", viewContext);
+        SetPageProperty(page, "ViewData", viewData);
+        SetInjectProperty(page, "HtmlEncoder", System.Text.Encodings.Web.HtmlEncoder.Default);
+        if (stablecoins is not null)
+            SetInjectProperty(page, "Stablecoins", stablecoins);
+
+        await page.ExecuteAsync();
+        return writer.ToString();
+    }
+
+    /// <summary>Sets one of the compiled page's public properties, failing loudly if it is not there.</summary>
+    private static void SetPageProperty(object page, string name, object value)
+    {
+        var property = page.GetType().GetProperty(
+            name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException(
+                $"The compiled page {page.GetType().Name} has no '{name}' property to populate.");
+
+        property.SetValue(page, value);
+    }
 
     /// <summary>
     /// Runs <c>StartAsync</c> so the service's startup gate opens, with a timeout so a regression that hangs

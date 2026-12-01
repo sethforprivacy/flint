@@ -8,6 +8,7 @@ using BTCPayServer.Abstractions.Extensions;
 using BTCPayServer.Client;
 using BTCPayServer.Data;
 using BTCPayServer.Plugins.Flint.Data;
+using BTCPayServer.Plugins.Flint.Filters;
 using BTCPayServer.Plugins.Flint.Models;
 using BTCPayServer.Plugins.Flint.Sdk;
 using BTCPayServer.Plugins.Flint.Services;
@@ -75,6 +76,7 @@ namespace BTCPayServer.Plugins.Flint.Controllers;
 [ApiController]
 [Authorize(AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
 [EnableCors(CorsPolicies.All)]
+[SparkUnhandledExceptionFilter]
 public class GreenfieldSparkController : ControllerBase
 {
     /// <summary>Returned when the store has never set Spark up and the call needs it to have.</summary>

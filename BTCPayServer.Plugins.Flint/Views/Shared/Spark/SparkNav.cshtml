@@ -30,7 +30,21 @@
 *@
 @{
     var storeId = SparkNavStoreId.From(Model) ?? Context.GetCurrentStoreId();
-    var configured = !string.IsNullOrEmpty(storeId) && await SparkService.Get(storeId) is not null;
+    // Read as "not configured" on any failure rather than allowed to throw: this file renders inside the
+    // store layout, and a throw in the layout is a throw on every page on the server — core's nav-extension
+    // renderer does not catch for the plugin, and the exception handler answers a plugin crash by disabling
+    // the plugin and restarting the server. The one entry that depends on the answer degrades to the setup
+    // link, which the controller answers honestly either way.
+    var configured = false;
+    try
+    {
+        configured = !string.IsNullOrEmpty(storeId) && await SparkService.Get(storeId) is not null;
+    }
+    catch
+    {
+        // Deliberately silent: there is nothing a navigation menu can say about a transient read failure,
+        // and the page the link leads to reports its own state.
+    }
 
     // The same gate core's store-settings nav uses (ViewData.IsCategory(WellKnownCategories.Store)): every
     // Flint page stamps this category onto its LayoutModel, so the sub-entries render only while the merchant

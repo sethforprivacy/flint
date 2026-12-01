@@ -662,6 +662,77 @@ public class SparkCrossChainSweepTests
         Assert.Empty(h.Sdk.CrossChainSendCalls);
     }
 
+    /// <summary>
+    /// A quote that takes nothing out of the wallet is refused, whatever it promises to deliver.
+    /// </summary>
+    /// <remarks>
+    /// The fail-open this closes: a debit side of zero used to read as "nothing to check" and the guard
+    /// approved the sweep outright — the one quote whose debit is most obviously degenerate was the one that
+    /// skipped the value check. The delivered side naming a real amount makes sure it is the debit side that
+    /// has to catch it.
+    /// </remarks>
+    [Fact]
+    public async Task A_quote_that_takes_nothing_out_of_the_wallet_is_refused_rather_than_approved()
+    {
+        var h = Harness(balanceSats: 500_000);
+        // A provider answering zero for what the send debits, while still quoting a normal delivery.
+        h.Sdk.CrossChainAmountInSatsOverride = 0;
+
+        var result = await h.Engine.RunAsync(StoreId, SweepTrigger.Automatic, Ct);
+
+        Assert.Equal(SweepOutcomeKind.Refused, result.Kind);
+        Assert.Equal(SweepRefusalCode.CrossChainValueUnverifiable, result.Record!.RefusalCode);
+        Assert.Empty(h.Sdk.CrossChainSendCalls);
+        Assert.Equal(500_000, h.Sdk.BalanceSats);
+    }
+
+    /// <summary>
+    /// A route claiming more than 28 decimals is refused rather than converted against a wrong scale.
+    /// </summary>
+    /// <remarks>
+    /// The conversion clamped instead of rejecting, so a 30-decimal route divided by only 10^28 overstates
+    /// every value a hundredfold — in the delivered side's favour, which is the direction the guard exists to
+    /// notice. A value the guard cannot honestly express is a quote it cannot vouch for.
+    /// </remarks>
+    [Fact]
+    public async Task A_route_with_more_than_28_decimals_is_refused_rather_than_misconverted()
+    {
+        var h = Harness(balanceSats: 500_000);
+        h.Sdk.CrossChainRoutes.Add(new SparkCrossChainRoute(
+            SparkCrossChainProvider.Orchestra, "arbitrum", "42161", "USDT",
+            "0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f", 30,
+            [SparkCrossChainSource.Bitcoin], "route:orchestra:arbitrum:USDT:30d"));
+
+        var result = await h.Engine.RunAsync(StoreId, SweepTrigger.Automatic, Ct);
+
+        Assert.Equal(SweepOutcomeKind.Refused, result.Kind);
+        Assert.Equal(SweepRefusalCode.CrossChainValueUnverifiable, result.Record!.RefusalCode);
+        Assert.Empty(h.Sdk.CrossChainSendCalls);
+    }
+
+    /// <summary>
+    /// The guard's dollar conversion, pinned on the shapes it must refuse and the ones it must carry.
+    /// </summary>
+    /// <remarks>
+    /// Directly rather than through a sweep, because every one of these shapes is unreachable through the
+    /// engine's own plan and quote-shape checks — the conversion is the defence behind them, and a defence
+    /// nobody can ask for directly cannot be pinned.
+    /// </remarks>
+    [Theory]
+    [InlineData("100800001", 6, "100.800001")]       // an ordinary quote's ask
+    [InlineData("12345", 2, "123.45")]
+    [InlineData("0", 6, "0")]
+    public void The_dollar_conversion_carries_an_honest_value(string baseUnits, uint decimals, string expected) =>
+        Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
+            SparkSweepEngine.ToDecimal(BigInteger.Parse(baseUnits), decimals));
+
+    [Theory]
+    [InlineData("-1", 6)]                              // a negative base amount is not a value
+    [InlineData("1", 29)]                              // beyond a decimal's scale, wrong by 10x already
+    [InlineData("1", 30)]
+    public void The_dollar_conversion_refuses_a_value_it_cannot_honestly_express(string baseUnits, uint decimals) =>
+        Assert.Null(SparkSweepEngine.ToDecimal(BigInteger.Parse(baseUnits), decimals));
+
     #endregion
 
     #region Stable Balance funds the sweep in a different unit

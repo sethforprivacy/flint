@@ -785,6 +785,128 @@ public class StablecoinPaymentServiceTests
         Assert.Equal(StablecoinAmounts.FromBaseUnits(asked * 85 / 100, 6, 6), Assert.Single(invoice.Payments).Value);
     }
 
+    [Fact]
+    public async Task A_part_payment_is_credited_net_of_its_share_of_the_network_cost()
+    {
+        // The payer delivered half of what the quote estimated, so the credit is half the ask — the network
+        // cost included in it. Recording the quote's WHOLE cost against that half charged the cost twice on
+        // the shortfall: 5.04 gross netted 4.96, when half the due — what arrived — is 5.00.
+        var setup = Create();
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount / 2,
+            at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        var payment = Assert.Single(invoice.Payments);
+        // Half the ask gross, half the cost, half the due net — which is what arrived.
+        Assert.Equal(5.04m, payment.Value);
+        Assert.Equal(0.04m, payment.Fee);
+        Assert.Equal(5.00m, payment.Value - payment.Fee);
+    }
+
+    [Fact]
+    public async Task A_delivery_settling_after_the_quotes_own_life_is_credited_by_its_worth_not_its_estimate()
+    {
+        // The repricing exploit this closes. The payer waited out the quote's life, the price fell 15%, and
+        // 85% of the deposit still delivers the estimated sats — the provider repriced a late deposit at
+        // the price of its arrival. The estimate used to read that as the quote honoured, because a
+        // delivery inside its slippage budget short-circuited to the ask before the worth check ever ran:
+        // a $10 invoice settled in full by a payer who sent $8.50. Past the quote's life the estimate no
+        // longer says what was sent; the worth does, and the invoice reads as part-paid.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+        var quoteBtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m;
+
+        // The quote's life ends, and the price falls 15%.
+        time.Advance(TimeSpan.FromHours(1));
+        setup.Harness.Oracle.BtcUsd = quoteBtcUsd * 0.85m;
+
+        // The payer sends 85% of the deposit, and the provider's answer carries no measurement of it — only
+        // the quote-time deposit, the shape the SDK's own completed-receive fixture has. What betrays the
+        // short payment is the delivery meeting the estimate only because the price fell.
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        // 85% of the ask, credited by worth — part-paid, not paid.
+        var asked = StablecoinAmounts.ToBaseUnits(
+            decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture), 6);
+        Assert.Equal(
+            StablecoinAmounts.FromBaseUnits(asked * 85 / 100, 6, 6),
+            Assert.Single(invoice.Payments).Value);
+    }
+
+    [Fact]
+    public async Task A_prompt_payment_credited_after_its_quote_expired_is_not_read_as_late()
+    {
+        // The payer deposited inside the quote's life; the completion event was dropped and the
+        // reconciliation pass picked the payment up only after the quote had expired. Judging the
+        // quote's life at crediting time read an on-time payment as late — behind the live price,
+        // where a day the rate fell would read it as part-paid. The life is judged at settlement, and
+        // a deposit made on time cannot settle after it.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+
+        // Deposited and settled inside the quote's life — the fake's quotes live two minutes.
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        // Not credited until after the quote's life ended, with the rate 15% down.
+        time.Advance(TimeSpan.FromHours(1));
+        var quoteBtcUsd = shown.Due / (decimal)sdkQuote.ExpectedReceivedAmount * 100_000_000m;
+        setup.Harness.Oracle.BtcUsd = quoteBtcUsd * 0.85m;
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        // Credited as asked, without consulting the live price at all.
+        Assert.Equal(
+            decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture),
+            Assert.Single(invoice.Payments).Value);
+        Assert.Empty(setup.Harness.Oracle.Calls);
+    }
+
+    [Fact]
+    public async Task A_delivery_within_the_quotes_life_is_still_credited_as_asked_however_short()
+    {
+        // The counterpart: the estimate is still the evidence while the quote is alive — a payer who pays
+        // promptly and whose deposit the provider under-delivers on does not get revalued against a price
+        // blip, and NeedsLivePrice does not put ordinary settlements behind the rate provider at all.
+        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        var setup = Create(time: time);
+        var invoice = Invoice(setup);
+        var shown = await QuoteOk(setup, "base");
+        var sdkQuote = SdkQuoteFor(setup, shown);
+
+        // A full deposit, delivered inside the quote's life — the fake's quotes live two minutes.
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            sdkQuote, "spark-pay-1", paid: sdkQuote.DepositAmount,
+            delivered: sdkQuote.ExpectedReceivedAmount,
+            at: setup.Harness.Time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        Assert.Equal(
+            decimal.Parse(shown.Amount, System.Globalization.CultureInfo.InvariantCulture),
+            Assert.Single(invoice.Payments).Value);
+        Assert.Empty(setup.Harness.Oracle.Calls);
+    }
+
     [Theory]
     // The quote: 10.080001 asked for a due of 10, estimated at 10,000 sat — $100,000 a bitcoin. A live price of 0 is
     // none to be had.

@@ -769,6 +769,7 @@ public sealed class StablecoinPaymentService
     {
         WalletTag = walletTag,
         QuoteId = quote.Id,
+        Asset = quote.Asset,
         Chain = quote.Chain,
         ChainName = StablecoinPayments.ChainName(quote.Chain),
         DepositAddress = quote.DepositAddress,
@@ -925,8 +926,7 @@ public sealed class StablecoinPaymentService
     internal const int RepricedDeliveryToleranceBps = 200;
 
     /// <summary>
-    /// What a settled quote's payer is taken to have deposited, in route base units — the amount its invoice is
-    /// credited with.
+    /// A base-unit amount the settled quote is credited with, or the whole ask when nothing says otherwise.
     /// </summary>
     /// <param name="quote">The settled quote.</param>
     /// <param name="usdPerSat">
@@ -939,7 +939,9 @@ public sealed class StablecoinPaymentService
     /// <c>amountIn</c> when the order carries one, and the <em>quote-time</em> deposit when it does not
     /// (<c>build_orchestra_receive_conversion_info</c> falls back to the row's own <c>amount_in</c>; the SDK's
     /// completed-receive fixture has no <c>amountIn</c> at all). So a reported amount equal to
-    /// <see cref="StablecoinQuote.DepositBaseUnits"/> is indistinguishable from no report, and is read as one.
+    /// <see cref="StablecoinQuote.DepositBaseUnits"/> is indistinguishable from no report, and is read as one —
+    /// and a reported amount of zero is read as no report too: a degenerate provider answer must not zero out a
+    /// delivery the wallet really received.
     /// Crediting it as sent recorded a hair less than the payer was asked for on an 18-decimal route, where the ask is
     /// the deposit rounded <em>up</em> to six decimals, and a correctly paid BSC invoice read as partly paid.
     /// </para>
@@ -948,21 +950,41 @@ public sealed class StablecoinPaymentService
     /// and is credited as it is. Otherwise the delivery is the only evidence of what was sent:
     /// </para>
     /// <list type="bullet">
-    /// <item>within the quote's slippage budget of its estimate, the quote was paid as asked;</item>
+    /// <item>within the quote's slippage budget of its estimate — and within the quote's own life — the quote was
+    /// paid as asked;</item>
     /// <item>a token lands at par, so short of that it is credited in proportion to what was delivered;</item>
     /// <item>
     /// sats short of the estimate may be a short deposit or a late one the provider repriced, and only the price can
     /// tell them apart: worth the quote's due at the live price (less <see cref="RepricedDeliveryToleranceBps"/>),
-    /// it was paid as asked; worth less, it is credited in proportion to that worth. With no live price, in
-    /// proportion to the estimate, as a token is — a payer the price moved against reads as part-paid, which the
-    /// merchant can see and settle, rather than a short payer reading as paid, which they cannot.
+    /// it was paid as asked; worth less, it is credited in proportion to that worth. The same worth check decides a
+    /// delivery that meets its estimate but settles <em>after the quote's life ended</em>: the provider reprices a
+    /// late deposit at the price of its arrival, so after a price fall fewer tokens still deliver the estimated
+    /// sats — and reading that as "the quote honoured" credited a $10 invoice in full for a payer who sent $8.50.
+    /// With no live price, in proportion to the estimate as a token is — a payer the price moved against reads as
+    /// part-paid, which the merchant can see and settle, rather than a short payer reading as paid, which they
+    /// cannot.
     /// </item>
     /// </list>
     /// <para>Credits are rounded down and never exceed the ask.</para>
     /// </remarks>
     internal static BigInteger CreditedBaseUnits(StablecoinQuote quote, decimal? usdPerSat = null)
+        => CreditedBaseUnits(quote, usdPerSat, now: null, out _);
+
+    /// <inheritdoc cref="CreditedBaseUnits(BTCPayServer.Plugins.Flint.Data.StablecoinQuote,decimal?)"/>
+    /// <param name="now">The moment the payment settled, for the quote's own life (see the remarks).</param>
+    /// <param name="feeScalesWithShare">
+    /// True when the credit is a proportional share of the ask — the network cost included in it — so the fee
+    /// recorded beside it must be the same share of the quote's cost. False for a credit that is the provider's
+    /// own measurement (the cost was already taken out of it) or the ask in full.
+    /// </param>
+    internal static BigInteger CreditedBaseUnits(
+        StablecoinQuote quote,
+        decimal? usdPerSat,
+        DateTimeOffset? now,
+        out bool feeScalesWithShare)
     {
         ArgumentNullException.ThrowIfNull(quote);
+        feeScalesWithShare = false;
 
         var asked = quote.Asked;
         if (Measured(quote) is { } paid)
@@ -973,8 +995,14 @@ public sealed class StablecoinPaymentService
             return asked;
 
         var delivered = StablecoinQuote.ParseBaseUnits(quote.DeliveredBaseUnits);
-        if (delivered * 10_000 >= expected * (10_000 - StablecoinPayments.MaxSlippageBps))
-            return asked;
+
+        // Only within the quote's own life: past it, the estimate no longer says what the payer sent, and the
+        // worth check below decides — see the remarks.
+        if (now is null || quote.ExpiresAt >= now)
+        {
+            if (delivered * 10_000 >= expected * (10_000 - StablecoinPayments.MaxSlippageBps))
+                return asked;
+        }
 
         if (LandsAsSats(quote) && usdPerSat is > 0m && quote.DueAmount > 0m)
         {
@@ -983,28 +1011,35 @@ public sealed class StablecoinPaymentService
                 return asked;
 
             var ppm = new BigInteger(Math.Floor(worth / quote.DueAmount * 1_000_000m));
-            return BigInteger.Min(asked, asked * ppm / 1_000_000);
+            var byWorth = BigInteger.Min(asked, asked * ppm / 1_000_000);
+            feeScalesWithShare = byWorth < asked;
+            return byWorth;
         }
 
-        return BigInteger.Min(asked, asked * delivered / expected);
+        var byDelivery = BigInteger.Min(asked, asked * delivered / expected);
+        feeScalesWithShare = byDelivery < asked;
+        return byDelivery;
     }
 
     /// <summary>
-    /// Whether crediting <paramref name="quote"/> turns on the live price of a sat: an unmeasured sats delivery short
-    /// of its estimate by more than the quote's own slippage.
+    /// Whether crediting <paramref name="quote"/> turns on the live price of a sat: an unmeasured sats delivery
+    /// short of its estimate by more than the quote's own slippage, or one settling after the quote's life ended —
+    /// the arrivals whose worth a price fall could have moved against the invoice, in either direction.
     /// </summary>
-    internal static bool NeedsLivePrice(StablecoinQuote quote) =>
+    internal static bool NeedsLivePrice(StablecoinQuote quote, DateTimeOffset now) =>
         LandsAsSats(quote)
         && Measured(quote) is null
         && quote.DeliveredBaseUnits is not null
         && quote.ExpectedReceived > BigInteger.Zero
-        && StablecoinQuote.ParseBaseUnits(quote.DeliveredBaseUnits) * 10_000
-           < quote.ExpectedReceived * (10_000 - StablecoinPayments.MaxSlippageBps);
+        && (quote.ExpiresAt < now
+            || StablecoinQuote.ParseBaseUnits(quote.DeliveredBaseUnits) * 10_000
+               < quote.ExpectedReceived * (10_000 - StablecoinPayments.MaxSlippageBps));
 
-    /// <summary>The deposit the provider measured, or null when what it reported is only the quote-time deposit.</summary>
+    /// <summary>The deposit the provider measured, or null when what it reported is only the quote-time deposit — or nothing usable at all.</summary>
     private static BigInteger? Measured(StablecoinQuote quote) =>
         quote.PaidBaseUnits is { } reported
         && StablecoinQuote.ParseBaseUnits(reported) is var paid
+        && paid > BigInteger.Zero
         && paid != StablecoinQuote.ParseBaseUnits(quote.DepositBaseUnits)
             ? paid
             : null;
@@ -1019,36 +1054,56 @@ public sealed class StablecoinPaymentService
             return StablecoinReceiveOutcome.CreditFailed;
 
         decimal? usdPerSat = null;
-        if (NeedsLivePrice(quote))
+        var now = _time.GetUtcNow();
+        // The quote's own life is judged at settlement, not at crediting. A payer who deposited on time must
+        // not become "late" because the completion event was dropped and reconciliation picked the payment
+        // up minutes later, or because a transient credit failure was retried after the quote had expired —
+        // either would put an on-time payment behind the live price and, on a day the rate fell, read it as
+        // part-paid. A deposit after expiry cannot settle before it is deposited, so settling at
+        // <see cref="StablecoinQuote.SettledAt"/> still names every post-expiry repricing there is.
+        var settledAt = quote.SettledAt ?? now;
+        if (NeedsLivePrice(quote, settledAt))
         {
             // USD for the coin: the plugin prices USDC and USDT at par with it (see StablecoinRateRules).
             usdPerSat = await _valueOracle
                 .TryGetSatoshiMidValueAsync(quote.StoreId, "USD", cancellationToken)
                 .ConfigureAwait(false);
-            if (usdPerSat is null && _time.GetUtcNow() - (quote.SettledAt ?? _time.GetUtcNow()) < LivePriceWait)
+            if (usdPerSat is null && now - (quote.SettledAt ?? now) < LivePriceWait)
             {
                 _logger.Log(CreditFailureLevel(quote.Id),
-                    "Store {StoreId}: the {Asset} payment {SdkPaymentId} for invoice {InvoiceId} delivered less "
-                    + "bitcoin than its quote estimated and needs the live BTC rate to be valued, which could not be "
-                    + "read; it will be recorded once a rate is available, or by the quote's own price after {Hours} "
-                    + "hours",
+                    "Store {StoreId}: the {Asset} payment {SdkPaymentId} for invoice {InvoiceId} needs the live "
+                    + "BTC rate to be valued — it delivered less bitcoin than its quote estimated, or settled after "
+                    + "the quote's own life — and the rate could not be read; it will be recorded once a rate is "
+                    + "available, or by the quote's own price after {Hours} hours",
                     quote.StoreId, quote.Asset, paymentId, quote.InvoiceId, LivePriceWait.TotalHours);
                 return StablecoinReceiveOutcome.CreditFailed;
             }
 
             _logger.LogInformation(
                 "Store {StoreId}: {Asset} payment {SdkPaymentId} for invoice {InvoiceId} delivered {Delivered} sat "
-                + "against an estimate of {Expected} and no measured deposit; valuing it at {Price}",
+                + "against an estimate of {Expected} and no measured deposit; valuing it at {Price}{PastExpiry}",
                 quote.StoreId, quote.Asset, paymentId, quote.InvoiceId, quote.DeliveredBaseUnits,
                 quote.ExpectedReceivedBaseUnits,
-                usdPerSat is { } price ? $"{price * 100_000_000m:0.##} USD/BTC" : "the quote's own price (no live rate)");
+                usdPerSat is { } price ? $"{price * 100_000_000m:0.##} USD/BTC" : "the quote's own price (no live rate)",
+                quote.ExpiresAt < settledAt ? ", after the quote's own life" : "");
         }
 
-        var paid = CreditedBaseUnits(quote, usdPerSat);
+        var paid = CreditedBaseUnits(quote, usdPerSat, settledAt, out var feeScalesWithShare);
         var value = StablecoinAmounts.FromBaseUnits(paid, quote.Decimals, StablecoinPayments.Divisibility);
-        // The quote's own network cost, so a payer who sent exactly what was asked settles exactly the due. Capped
-        // at what arrived: a deposit below the cost is still a payment, of nothing net.
-        var fee = Math.Min(quote.FeeAmount, value);
+        // The quote's own network cost, so a payer who sent exactly what was asked settles exactly the due. A
+        // proportional credit is a share of the ask — the cost included in it — so the fee recorded beside it is
+        // the same share of the cost: the whole fee against a part-payment charges the cost twice on the
+        // shortfall. A measured credit is the deposit the provider already took its cost out of, so its fee
+        // stays flat. Capped at what arrived: a deposit below the cost is still a payment, of nothing net.
+        var fee = quote.FeeAmount;
+        if (feeScalesWithShare && quote.Asked > BigInteger.Zero)
+        {
+            fee = StablecoinAmounts.FromBaseUnits(
+                StablecoinAmounts.ToBaseUnits(quote.FeeAmount, quote.Decimals) * paid / quote.Asked,
+                quote.Decimals,
+                StablecoinPayments.Divisibility);
+        }
+        fee = Math.Min(fee, value);
 
         var details = new StablecoinPaymentDetails
         {

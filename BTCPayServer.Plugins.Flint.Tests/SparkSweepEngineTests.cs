@@ -480,6 +480,31 @@ public class SparkSweepEngineTests
         Assert.Equal(SweepRecordStatus.Refused, record!.Status);
         Assert.Equal(2_190, record.QuotedFeeSats);
         Assert.NotNull(record.Error);
+
+        // The quote ran against a peeked address, and the reservation never happened: a store parked on
+        // this refusal runs a pass every couple of minutes, and reserving before the quote and the guard
+        // burned a fresh deposit address on each one — thirty an hour, against a twenty-address gap limit.
+        Assert.Contains((StoreId, false), h.Addresses.Calls);
+        Assert.DoesNotContain((StoreId, true), h.Addresses.Calls);
+        Assert.Equal(0, h.Addresses.ReservedCount);
+    }
+
+    [Fact]
+    public async Task A_sent_sweep_reserves_its_address_once_and_only_after_the_guards_pass()
+    {
+        // The reservation that rotates the wallet's next deposit address belongs to a sweep that will
+        // actually be sent: peek for the quote, reserve for the send, and nothing else.
+        var h = CreateHarness(new SweepSettings { Enabled = true, ReserveSats = 50_000 }, balanceSats: 500_000);
+
+        var result = await h.Engine.RunAsync(StoreId, SweepTrigger.Automatic, Ct);
+
+        Assert.Equal(SweepOutcomeKind.Swept, result.Kind);
+        Assert.Equal(1, h.Addresses.ReservedCount);
+        Assert.Equal(
+            [(StoreId, false), (StoreId, true)],
+            h.Addresses.Calls);
+        // The record carries the reserved address — the one the wallet has now consumed.
+        Assert.Equal(FakeSweepAddressSource.RegtestAddresses[0], h.Records.Single()!.DestinationAddress);
     }
 
     [Fact]
