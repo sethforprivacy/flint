@@ -4,6 +4,97 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] — 2026-12-01
+
+A hardening release from an external deep review of the plugin's whole surface. Every headline claim was
+verified against the code before anything was acted on — two of the review's sharpest claims did not
+survive that, and are not in here — and what held up is shipped below, each fix with its own regression
+tests, four of them confirmed failing against the previous code before the fix was trusted. Nothing changed
+for a store that is not affected by a fixed bug: no new setting, no new surface, no database migration, and
+the same Breez Spark SDK 0.28.6 on the same BTCPay Server 2.4.7 build as 1.4.0.
+
+Validated before shipping:
+- The unit suite (2,038 tests, 1,889 executed) passes, as do CI's store suite (135 tests against real
+  Postgres), its live regtest suite and its funded regtest suite (the last moving real money through the
+  plugin on Lightspark's regtest).
+- The packaged release candidate ran on the mainnet dev host, on the same BTCPay Server build. All three
+  stores' wallets started and synced with their balances unchanged (736 / 0 / 0 sat, identical before and
+  after, same identities), the plugin's pages were exercised by the operator on a build carrying these
+  fixes, and nothing was logged above warning.
+- The plugin adds no database migration, so its schema is untouched by this release and rolling back is
+  the previous plugin directory alone.
+
+### Fixed
+
+- **The setup page's sweeping and USDC/USDT opt-ins never bound.** Both setup steps held the view model in
+  a local — an extension partial must tolerate any model — and `asp-for` against a local names the field
+  after the whole expression, `setup.EnableSweeping`, which the action's plain view-model parameter never
+  read: a merchant who ticked auto-sweep in setup posted a field nothing saw, left with sweeping off and
+  no error. The names are written out now, and a test renders the real compiled partials with the real
+  tag-helper machinery to pin what a browser would post.
+- **One Vue checkout component serves USDC and USDT, and a quote answer that crossed a switch between them
+  was stamped with the other coin's basis.** Only the network was compared, so a USDC address rendered
+  under USDT labels with USDC's amount, QR and wallet link. Every request and every coin switch now carries
+  a sequence the answer must still hold, and the local quote is only shown for the coin it was asked for.
+  A quote another tab withdrew no longer leaves an empty box either — the network picker comes back — and
+  the "Pay in wallet" link accepts only the EIP-681 request as its href, never a provider answer that
+  merely contains a colon.
+- **A part-payment was charged the quote's whole network cost on top of its share of it.** A proportional
+  credit is a share of the ask — the cost included in it — so recording the full fee took the cost twice
+  on the shortfall: half a $10 invoice grossed 5.04 and netted 4.96, where half the due is 5.00. The fee
+  is the same share of the cost now; a payment the provider measured keeps the flat fee, and a degenerate
+  zero reported as the deposit no longer zeroes out a delivery the wallet really received.
+- **A payer could settle an invoice in full by waiting out the quote's life.** The provider reprices a late
+  deposit at the price of its arrival, so after a price fall fewer tokens still delivered the estimated
+  sats — and a delivery inside the quote's slippage budget was credited as the quote honoured, whatever
+  the payer had actually sent. Past the quote's life the delivery's worth at the live price decides now,
+  the same judgement that has always governed short deliveries; within the life nothing changed, and an
+  ordinary settlement never consults the rate provider at all. The life is judged at settlement, so an
+  on-time payment is not made "late" by a dropped completion event or a retried credit.
+- **A refused sweep burned a fresh deposit address every pass.** The wallet's next address was reserved
+  before the pre-flight quote and the fee guard, so a store parked on a fee-above-limit refusal consumed
+  one every couple of minutes — thirty an hour, past the twenty-address BIP44/84 gap limit in well under a
+  day, breaking external and hardware wallet recovery discovery. The destination is peeked for the quote
+  now and reserved only for a send that has passed every guard.
+- **The cross-chain value guard approved the one quote it exists to catch.** A debit side of zero or less
+  read as "nothing to check" and waved the sweep through; it is refused as unverifiable now, like a value
+  the guard cannot express — and a route claiming more than 28 decimals, or a negative base amount, is
+  refused rather than converted against a wrong scale.
+- **A transient database failure could read as a durably recorded payout attempt.** The attempt store
+  swallowed every save failure as if it were the one race an insert can lose, synthesised a record that
+  looked durable, and the payment went out with nothing to refuse a second payout on the same invoice. Only
+  the unique violation is treated as that race now; anything else propagates and the send refuses to start.
+  A claim's right-to-report stamp is also written where an HTTP caller hanging up mid-request cannot lose
+  it.
+- **A repeat Lightning payout was answerable as paid for real by the payment of another.** The "did an
+  earlier attempt already send this?" probe answers by idempotency key, which a Lightning send's opaque
+  payment id does not match, so the provider's own BOLT11 deduplication could hand back the earlier payment
+  and a second payout answered Ok — two payouts Completed off one payment. Under a claim, a scan by
+  payment hash — the one identity a payment cannot hide — refuses the repeat before anything is sent;
+  the payment an attempt makes on its own round trip under a stale claim is still reported as its own, so
+  an indeterminate attempt that never sent cannot brick the invoice either.
+- **A cancelled request answered as a timeout.** The deadline that bounds SDK waits reported a caller's
+  cancellation as `null`/`false` plus the caller's own timeout log, so a shutdown pass kept looping over
+  stores and starting SDK calls against a token already cancelled — the rethrow handlers written for it
+  were dead code. Cancellation propagates now, including out of the one call site whose abandoned work
+  owns a claim, and the event consumer lets teardown cancel it without an error line per drained event.
+- **A controller exception cost the whole server its plugin.** BTCPay answers an unhandled exception whose
+  stack touches the plugin assembly by disabling it and restarting the server — including the
+  `OperationCanceledException` of a browser tab closed mid-request. A class-level filter now answers for
+  every controller: a cancelled request answers nothing, everything else is logged with its full stack and
+  answered with a retryable 503, and a response already half-written is ended rather than thrown over. The
+  navigation partial, which renders inside the layout of every store page, no longer throws out of its
+  service read.
+- **An `.onion` explorer without Tor dialed clearnet.** The SOCKS-named client sets no proxy when no SOCKS
+  endpoint is configured, so an onion explorer leaked its DNS query to whatever clearnet resolver answered
+  and reached anything planted in the server's own hosts file — with none of the connect-time address
+  filtering the direct client carries. It is refused before any client is created now, and the filter
+  gained the spellings it missed: the unspecified network as a whole, the metadata service's unique-local
+  IPv6 address on AWS, and its IPv4 address behind NAT64 and the obsolete IPv4-compatible form.
+- **A cross-chain receive promising to land nothing was accepted.** A zero expected-received amount is
+  refused at the SDK boundary like the other degenerate shapes: it slips past a fee-share check downstream
+  and can credit nothing as full.
+
 
 ## [1.4.0] — 2026-11-16
 
