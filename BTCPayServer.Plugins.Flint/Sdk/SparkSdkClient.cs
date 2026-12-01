@@ -953,13 +953,18 @@ public sealed class SparkSdkClient : ISparkSdkClient
             .ConfigureAwait(false);
 
         // Asserted rather than assumed: an address with no quote behind it is one no payer should be shown.
+        // The received amount is checked too, and against zero specifically because a zero (or negative) answer
+        // is not merely unusable — it slips past a fee-share check downstream, since a quote that lands nothing
+        // costs the payer nothing, and on settlement the credited amount is what the provider delivers. A
+        // mispriced or degenerate provider answer must be refused here, at the boundary.
         if (response.crossChainInfo is not { } info
             || string.IsNullOrWhiteSpace(info.depositAddress)
-            || info.depositAmount <= BigInteger.Zero)
+            || info.depositAmount <= BigInteger.Zero
+            || info.expectedReceivedAmount <= BigInteger.Zero)
         {
             throw new InvalidOperationException(
-                "Spark returned a cross-chain receive without a deposit address and amount; refusing to show it "
-                + "to a payer.");
+                "Spark returned a cross-chain receive without a deposit address, a deposit amount and an "
+                + "expected received amount; refusing to show it to a payer.");
         }
 
         return new SparkCrossChainReceiveQuote(
