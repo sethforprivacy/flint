@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Payments;
+using BTCPayServer.Plugins.Flint.Filters;
 using BTCPayServer.Plugins.Flint.Payments;
 using BTCPayServer.Plugins.Flint.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -40,6 +41,7 @@ namespace BTCPayServer.Plugins.Flint.Controllers;
 /// </remarks>
 [AllowAnonymous]
 [Route("plugins/flint/checkout")]
+[SparkUnhandledExceptionFilter]
 public class UIStablecoinCheckoutController : Controller
 {
     private readonly StablecoinPaymentService _service;
@@ -103,6 +105,9 @@ public class UIStablecoinCheckoutController : Controller
     internal static object ToResponse(StablecoinActiveQuote quote) => new
     {
         id = quote.QuoteId,
+        // Which coin this quote is for. One component serves both, so an answer that crosses a
+        // USDC/USDT switch must be recognisable as the other coin's and dropped.
+        asset = quote.Asset,
         chain = quote.Chain,
         chainName = quote.ChainName,
         address = quote.DepositAddress,
