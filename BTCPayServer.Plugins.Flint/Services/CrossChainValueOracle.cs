@@ -143,8 +143,12 @@ public sealed class BTCPayCrossChainValueOracle : ICrossChainValueOracle
                 .FetchRate(new CurrencyPair("BTC", key.Item2), rules, null, cancellationToken)
                 .ConfigureAwait(false);
 
-            // For the guard, bid, not ask, and not the mid: this is the conservative side for someone selling
-            // bitcoin, so a wide spread makes the guard slightly stricter rather than slightly laxer.
+            // Bid, deliberately, for a guard that asks "what could the merchant have gotten for these sats
+            // instead?": selling realises the bid, so the loss is measured against that realisable value, the
+            // same standard the merchant's own invoices are priced by. A wide exchange spread therefore
+            // loosens the band — the merchant's own alternative is worth less too — which is the honest
+            // comparison rather than a loophole: the guard's job is to catch a mispriced quote, not to
+            // guarantee the mid.
             if (result?.BidAsk is not { } bidAsk || bidAsk.Bid <= 0 || (mid && bidAsk.Ask <= 0))
             {
                 _logger.LogWarning(
