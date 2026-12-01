@@ -971,7 +971,7 @@ public sealed class StablecoinPaymentService
         => CreditedBaseUnits(quote, usdPerSat, now: null, out _);
 
     /// <inheritdoc cref="CreditedBaseUnits(BTCPayServer.Plugins.Flint.Data.StablecoinQuote,decimal?)"/>
-    /// <param name="now">The moment the credit is being decided, for the quote's own life (see the remarks).</param>
+    /// <param name="now">The moment the payment settled, for the quote's own life (see the remarks).</param>
     /// <param name="feeScalesWithShare">
     /// True when the credit is a proportional share of the ask — the network cost included in it — so the fee
     /// recorded beside it must be the same share of the quote's cost. False for a credit that is the provider's
@@ -1055,7 +1055,14 @@ public sealed class StablecoinPaymentService
 
         decimal? usdPerSat = null;
         var now = _time.GetUtcNow();
-        if (NeedsLivePrice(quote, now))
+        // The quote's own life is judged at settlement, not at crediting. A payer who deposited on time must
+        // not become "late" because the completion event was dropped and reconciliation picked the payment
+        // up minutes later, or because a transient credit failure was retried after the quote had expired —
+        // either would put an on-time payment behind the live price and, on a day the rate fell, read it as
+        // part-paid. A deposit after expiry cannot settle before it is deposited, so settling at
+        // <see cref="StablecoinQuote.SettledAt"/> still names every post-expiry repricing there is.
+        var settledAt = quote.SettledAt ?? now;
+        if (NeedsLivePrice(quote, settledAt))
         {
             // USD for the coin: the plugin prices USDC and USDT at par with it (see StablecoinRateRules).
             usdPerSat = await _valueOracle
@@ -1078,10 +1085,10 @@ public sealed class StablecoinPaymentService
                 quote.StoreId, quote.Asset, paymentId, quote.InvoiceId, quote.DeliveredBaseUnits,
                 quote.ExpectedReceivedBaseUnits,
                 usdPerSat is { } price ? $"{price * 100_000_000m:0.##} USD/BTC" : "the quote's own price (no live rate)",
-                quote.ExpiresAt < now ? ", after the quote's own life" : "");
+                quote.ExpiresAt < settledAt ? ", after the quote's own life" : "");
         }
 
-        var paid = CreditedBaseUnits(quote, usdPerSat, now, out var feeScalesWithShare);
+        var paid = CreditedBaseUnits(quote, usdPerSat, settledAt, out var feeScalesWithShare);
         var value = StablecoinAmounts.FromBaseUnits(paid, quote.Decimals, StablecoinPayments.Divisibility);
         // The quote's own network cost, so a payer who sent exactly what was asked settles exactly the due. A
         // proportional credit is a share of the ask — the cost included in it — so the fee recorded beside it is
