@@ -4,9 +4,9 @@
     "net10.0": {
       "Breez.Sdk.Spark": {
         "type": "Direct",
-        "requested": "[0.28.6, 0.28.6]",
-        "resolved": "0.28.6",
-        "contentHash": "GzGxjI1jCisksgnTZf4FvO9IwfYi+d2pnZLauBpr4Psw4qR309qcX4/31OTnOyOXeHT1a8Myr/AmmiQ5IEPSZA=="
+        "requested": "[0.29.0, 0.29.0]",
+        "resolved": "0.29.0",
+        "contentHash": "uL7NvuDwlQYdFpMtDFUAZmhRbvV9kCuwE0wes9eVgCUbnD4twOglhHvX0wf8uMr5VCWUF/+4Tv/jd543EMPwJA=="
       },
       "SSH.NET": {
         "type": "Direct",
