@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using BTCPayServer.Lightning;
 using BTCPayServer.Plugins.Flint.Sdk;
@@ -91,9 +93,25 @@ public class SparkRegtestIntegrationTests
                 DateTimeOffset.UtcNow.AddMinutes(10),
                 DateTimeOffset.UtcNow.AddMinutes(20));
 
-            // The invoice exists in the plugin's table and nowhere else: the SDK keeps no record of an
+            // Description-hash-only is what BTCPay's LNURL and Lightning-address flows ask for. SDK 0.32's
+            // Bolt11InvoiceDescription.Hash arm must produce the `h` tag with no `d` tag, and the SSP must
+            // accept it. Parsed with the same NBitcoin decoder a strict wallet would use.
+            const string metadata = "{\"metadata\":1}";
+            var hashed = await client.CreateInvoice(
+                new CreateInvoiceParams(LightMoney.Satoshis(1000), metadata, TimeSpan.FromMinutes(15))
+                {
+                    DescriptionHashOnly = true
+                },
+                TestContext.Current.CancellationToken);
+            var hashedBolt11 = BOLT11PaymentRequest.Parse(hashed.BOLT11, Network.RegTest);
+            Assert.Equal(
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadata))).ToLowerInvariant(),
+                hashedBolt11.DescriptionHash?.ToString().ToLowerInvariant());
+            Assert.Null(hashedBolt11.ShortDescription);
+
+            // The invoices exist in the plugin's table and nowhere else: the SDK keeps no record of an
             // unpaid invoice, which is the entire reason that table exists.
-            Assert.Single(store.Records);
+            Assert.Equal(2, store.Records.Count());
             Assert.Empty(await sdk.ListPaymentsAsync(
                 new SparkListPaymentsQuery(Limit: 50), TestContext.Current.CancellationToken));
 

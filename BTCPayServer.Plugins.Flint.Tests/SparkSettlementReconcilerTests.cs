@@ -974,10 +974,11 @@ public class SparkSettlementReconcilerTests
 
         public Task<SparkReceiveResult> ReceiveBolt11Async(
             string description,
+            string? descriptionHash,
             long? amountSats,
             uint expirySecs,
             CancellationToken cancellationToken = default) =>
-            _inner.ReceiveBolt11Async(description, amountSats, expirySecs, cancellationToken);
+            _inner.ReceiveBolt11Async(description, descriptionHash, amountSats, expirySecs, cancellationToken);
 
         public Task<IReadOnlyList<SparkPayment>> ListPaymentsAsync(
             SparkListPaymentsQuery query,

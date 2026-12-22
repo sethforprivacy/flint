@@ -117,12 +117,13 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
 
     public Task<SparkReceiveResult> ReceiveBolt11Async(
         string description,
+        string? descriptionHash,
         long? amountSats,
         uint expirySecs,
         CancellationToken cancellationToken = default)
     {
         ThrowIfConfigured();
-        ReceiveCalls.Add(new ReceiveCall(description, amountSats, expirySecs));
+        ReceiveCalls.Add(new ReceiveCall(description, descriptionHash, amountSats, expirySecs));
         return Task.FromResult(new SparkReceiveResult(NextPaymentRequest, 0));
     }
 
@@ -1864,7 +1865,7 @@ public sealed class FakeSparkSdkClient : ISparkSdkClient
             throw FailWith;
     }
 
-    public sealed record ReceiveCall(string Description, long? AmountSats, uint ExpirySecs);
+    public sealed record ReceiveCall(string Description, string? DescriptionHash, long? AmountSats, uint ExpirySecs);
 
     public sealed record SendCall(string Bolt11, long? AmountSats, string IdempotencyKey, TimeSpan? Timeout);
 

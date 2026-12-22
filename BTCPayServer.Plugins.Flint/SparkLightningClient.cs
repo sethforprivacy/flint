@@ -250,10 +250,11 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
 
         var amountSats = ToAmountSats(createInvoiceRequest.Amount);
         var description = BuildDescription(createInvoiceRequest);
+        var descriptionHash = BuildDescriptionHash(createInvoiceRequest);
         var expirySecs = ToExpirySecs(createInvoiceRequest.Expiry);
 
         var received = await _sdk
-            .ReceiveBolt11Async(description, amountSats, expirySecs, cancellation)
+            .ReceiveBolt11Async(description, descriptionHash, amountSats, expirySecs, cancellation)
             .ConfigureAwait(false);
 
         var parsed = _bolt11Parser.Parse(received.PaymentRequest);
@@ -1014,32 +1015,46 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Known LUD-06 deviation.</b> <c>ReceivePaymentMethod.Bolt11Invoice</c> has no <c>descriptionHash</c>
-    /// field: the SSP's GraphQL input type does not expose one, and passing a hash as the description simply
-    /// puts the hex in the <c>d</c> tag while leaving <c>h</c> unset. So when BTCPay sets
-    /// <c>DescriptionHashOnly</c> — which its LNURL and Lightning-address endpoints always do — the plain
-    /// description goes in <c>d</c> and the invoice is returned anyway.
-    /// </para>
-    /// <para>
-    /// That is not strictly LUD-06 conformant (the spec requires <c>h == sha256(metadata)</c>) and a strict
-    /// wallet may reject the invoice; most tolerate it. The alternative — failing invoice creation — would
-    /// break LNURL and Lightning addresses outright, which is worse. Revisit when Breez adds
-    /// <c>description_hash</c> to the receive request; that is an upstream feature request to raise alongside
-    /// the API-key conversation (spike notes §5.3).
-    /// </para>
-    /// <para>
     /// The result is truncated to <see cref="Constants.MaxBolt11DescriptionBytes"/> UTF-8 bytes because the
     /// SSP rejects anything longer, and only after a round trip.
+    /// </para>
+    /// <para>
+    /// When BTCPay sets <c>DescriptionHashOnly</c> — which its LNURL and Lightning-address endpoints always
+    /// do — this text is not sent in the invoice; <see cref="BuildDescriptionHash"/> supplies the <c>h</c>
+    /// tag instead and the SDK omits the <c>d</c> tag. The truncated text is still kept on the local
+    /// invoice record, where it is the only surviving copy of an unpaid invoice's description.
     /// </para>
     /// </remarks>
     internal static string BuildDescription(CreateInvoiceParams request)
     {
-        // An empty d tag rather than the description hash's hex. The only way to reach here with no description
-        // is BTCPay's obsolete description-hash constructor, and since this SDK cannot set the h tag either
-        // way, putting a hash's hex in the d tag would show the payer 64 characters of noise while still not
-        // conforming to LUD-06. An empty description is at least honest about carrying no information.
         var description = request.Description ?? string.Empty;
         return TruncateUtf8(description, Constants.MaxBolt11DescriptionBytes);
+    }
+
+    /// <summary>
+    /// Chooses the SHA-256 digest for the BOLT11 <c>h</c> tag, or null when the invoice carries a plain
+    /// <c>d</c> tag instead.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// BTCPay computes <see cref="CreateInvoiceParams.DescriptionHash"/> for the description it was given
+    /// (and BTCPay 2.5 made that property read-only derived state); older supported BTCPay versions leave
+    /// it null on the ordinary constructor even with <c>DescriptionHashOnly</c> set, so a null is hashed
+    /// from the untruncated description here. Hashing the full text matters: LUD-06's verifier hashes the
+    /// LNURL metadata as published, not a truncated copy, and the 639-byte <c>d</c>-tag limit does not
+    /// apply to the <c>h</c> tag.
+    /// </para>
+    /// </remarks>
+    internal static string? BuildDescriptionHash(CreateInvoiceParams request)
+    {
+        if (!request.DescriptionHashOnly)
+            return null;
+
+        if (request.DescriptionHash is { } hash)
+            return hash.ToString().ToLowerInvariant();
+
+        var description = request.Description ?? string.Empty;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(description))).ToLowerInvariant();
     }
 
     /// <summary>Truncates to a byte budget without splitting a UTF-8 sequence.</summary>
