@@ -35,7 +35,7 @@ services:
 
   flint-e2e-nbxplorer:
     # The version BTCPay's own BTCPayServer.Tests/docker-compose.yml pairs with this submodule tag.
-    image: nicolasdorier/nbxplorer:2.6.10@sha256:7d2ab1f6ce38e301cba98a4f85bfbfcf2912d5034bd88af056f9d60e5511f911
+    image: nicolasdorier/nbxplorer:2.6.27@sha256:83946669c238a99b579d6545b4e928cfaa26104dae18f29bdbe8ec766c06478e
     restart: unless-stopped
     depends_on:
       flint-e2e-postgres:
@@ -63,11 +63,11 @@ services:
       - flint-e2e-nbxplorer:/datadir
 
   flint-e2e-btcpay:
-    # btcpayserver/btcpayserver:2.4.7 — the tag the `btcpayserver` submodule is pinned to, which is what
+    # btcpayserver/btcpayserver:2.5.1 — the tag the `btcpayserver` submodule is pinned to, which is what
     # Constants.BuiltAgainstBTCPayServerVersion says the plugin was compiled against. Pinned to the
     # multi-arch index digest so the same line works on an amd64 runner and on an arm64 Mac; the plugin
     # ships Breez's native library for both linux RIDs, so either resolves.
-    image: btcpayserver/btcpayserver:2.4.7@sha256:313b6178d8566784b8ec1811b80836df9157b9ee821098785bb0853ed1ef9df0
+    image: btcpayserver/btcpayserver:2.5.1@sha256:ca65f20a6802520c3d1494242f5c47d46f33ace8109352468e34af24559cb4ce
     restart: unless-stopped
     depends_on:
       flint-e2e-postgres:

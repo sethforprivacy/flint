@@ -52,7 +52,12 @@ public interface ISparkSdkClient : IDisposable
     /// </summary>
     /// <param name="description">
     /// Must be non-null (the SDK binding throws <c>ArgumentNullException</c> on null) and at most 639
-    /// UTF-8 bytes.
+    /// UTF-8 bytes when it is placed in the <c>d</c> tag.
+    /// </param>
+    /// <param name="descriptionHash">
+    /// Null to put <paramref name="description"/> in the BOLT11 <c>d</c> tag. A 64-character lower-case
+    /// SHA-256 hex digest to mint a description-hash-only invoice instead, with the hash in the <c>h</c>
+    /// tag and no <c>d</c> tag — what LUD-06 requires for the LNURL and Lightning-address metadata.
     /// </param>
     /// <param name="amountSats">Null for an amountless invoice. Zero is also treated as amountless by the SDK.</param>
     /// <param name="expirySecs">
@@ -61,6 +66,7 @@ public interface ISparkSdkClient : IDisposable
     /// </param>
     Task<SparkReceiveResult> ReceiveBolt11Async(
         string description,
+        string? descriptionHash,
         long? amountSats,
         uint expirySecs,
         CancellationToken cancellationToken = default);

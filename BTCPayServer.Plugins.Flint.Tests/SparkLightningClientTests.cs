@@ -129,39 +129,24 @@ public class SparkLightningClientTests
     }
 
     [Fact]
-    public async Task CreateInvoice_puts_the_plain_description_in_the_d_tag_even_for_description_hash_only()
+    public async Task CreateInvoice_uses_a_description_hash_for_description_hash_only()
     {
-        // Documented LUD-06 deviation: the SDK's receive request has no descriptionHash field, so BTCPay's
-        // LNURL flow (which always sets DescriptionHashOnly) would otherwise be unusable.
+        // BTCPay's LNURL and Lightning-address endpoints always set DescriptionHashOnly. LUD-06 requires
+        // h == sha256(metadata), which SDK 0.32's Bolt11InvoiceDescription.Hash arm finally exposes.
         var (client, sdk, _, _, _) = Create();
-        var request = new CreateInvoiceParams(LightMoney.Satoshis(100), "{\"metadata\":1}", TimeSpan.FromMinutes(15))
+        var metadata = "{\"metadata\":1}";
+        var request = new CreateInvoiceParams(LightMoney.Satoshis(100), metadata, TimeSpan.FromMinutes(15))
         {
             DescriptionHashOnly = true
         };
 
         var invoice = await client.CreateInvoice(request, Ct);
 
-        Assert.Equal("{\"metadata\":1}", Assert.Single(sdk.ReceiveCalls).Description);
+        var call = Assert.Single(sdk.ReceiveCalls);
+        Assert.Equal("d62ec1cf298cb766c3c2c789b3fcd8ae34d211e1b9b4e566ec22c57f880126f7", call.DescriptionHash);
+        Assert.Equal(metadata, call.Description);
         // The critical part is that it did not fail.
         Assert.Equal(Hash, invoice.Id);
-    }
-
-    [Fact]
-    public async Task CreateInvoice_uses_an_empty_description_when_only_a_hash_was_supplied()
-    {
-        // Reachable only through BTCPay's obsolete description-hash constructor. Since the SDK cannot set the
-        // h tag either way, putting 64 characters of hash hex in the d tag would show the payer noise without
-        // becoming any more LUD-06 conformant.
-        var harness = Create();
-#pragma warning disable CS0618 // The obsolete constructor is the only way to reach this path, which is why it
-        // needs covering: BTCPay itself still exposes it.
-        var request = new CreateInvoiceParams(
-            LightMoney.Satoshis(100), uint256.Parse(Hash), TimeSpan.FromMinutes(15));
-#pragma warning restore CS0618
-
-        await harness.Client.CreateInvoice(request, Ct);
-
-        Assert.Equal(string.Empty, Assert.Single(harness.Sdk.ReceiveCalls).Description);
     }
 
     [Fact]

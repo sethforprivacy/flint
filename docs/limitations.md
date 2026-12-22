@@ -2,10 +2,6 @@
 
 # Known limitations
 
-- **LNURL and Lightning addresses are not strictly LUD-06 conformant.** The Spark SDK's receive
-  request has no description-hash field, so when BTCPay asks for a description-hash-only invoice the
-  plain description goes into the BOLT11 `d` tag and the `h` tag is left unset. Most wallets tolerate
-  this; a strict one may reject the invoice. Pending an upstream Breez feature request.
 - **Cancelling an invoice is local only.** Spark has no way to withdraw an invoice from the service
   provider, so a payment arriving for a cancelled — even a superseded — invoice still settles and
   credits the BTCPay invoice it was minted for. What cancellation actually buys is bookkeeping: the
@@ -168,7 +164,7 @@
   quote made entirely of cooperative leaves asks the operator to fund nothing and builds straight away. The plugin **never broadcasts**: it quotes, funds and signs, and the
   operator pushes every transaction out by hand, package by package, through a node that supports package
   relay — a plain `sendrawtransaction` rejects the zero-fee tree transactions. An exit is quoted and built
-  from data the SDK holds **locally**, so on the pinned SDK (0.28.4) it does not need the Spark operators to
+  from data the SDK holds **locally**, so on the pinned SDK (0.32.0) it does not need the Spark operators to
   be reachable — but only for leaves whose data was collected while they still were. That is why the
   exit-state backup on the Advanced page matters: it is the copy that survives the wallet's own storage. An
   imported out-of-date backup can make leaves spent since spendable again until the next sync, which is why Flint

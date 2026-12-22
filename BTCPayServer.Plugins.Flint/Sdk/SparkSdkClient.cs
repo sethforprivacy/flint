@@ -96,6 +96,7 @@ public sealed class SparkSdkClient : ISparkSdkClient
 
     public async Task<SparkReceiveResult> ReceiveBolt11Async(
         string description,
+        string? descriptionHash,
         long? amountSats,
         uint expirySecs,
         CancellationToken cancellationToken = default)
@@ -108,8 +109,15 @@ public sealed class SparkSdkClient : ISparkSdkClient
         ArgumentNullException.ThrowIfNull(description);
         ArgumentOutOfRangeException.ThrowIfZero(expirySecs);
 
+        // Since SDK 0.32 the BOLT11 description is a union: a plain text memo is wrapped explicitly,
+        // and the hash arm puts the digest in the BOLT11 `h` tag with no `d` tag — which is what
+        // BTCPay's LNURL and Lightning-address endpoints ask for via DescriptionHashOnly.
+        Bolt11InvoiceDescription sdkDescription = descriptionHash is null
+            ? new Bolt11InvoiceDescription.Memo(description)
+            : new Bolt11InvoiceDescription.Hash(descriptionHash);
+
         var method = new ReceivePaymentMethod.Bolt11Invoice(
-            description,
+            sdkDescription,
             // A negative or zero amount would be turned into an amountless invoice by the SSP; pass
             // null explicitly so that intent is visible rather than incidental.
             amountSats is > 0 ? (ulong)amountSats.Value : null,
