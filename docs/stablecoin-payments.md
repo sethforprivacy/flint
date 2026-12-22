@@ -55,16 +55,20 @@ another network rather than shown the provider's error.
 
 ## Timing
 
-- **A quote holds its price for about two minutes, but its address stays good.** The provider reprices a deposit
-  that arrives later, and the SDK keeps watching an unpaid quote for a day. So the checkout keeps the same address
-  on screen, and hands it out again for the same network, for an hour past the price's expiry, and only then asks
-  the payer to fetch a fresh one. A reprice changes neither what the payer sends nor what the invoice is credited
-  with — only how much bitcoin reaches the wallet, which is the exposure any crypto invoice carries between its rate
-  and its payment.
+- **A quote lasts about two minutes, and its address stops being offered 30 seconds before the provider's expiry.**
+  That leaves time for the transfer to confirm and the provider to create its order before the quote closes. The
+  checkout keeps the same address on screen while the quote is still offered, and reuses it for the same network
+  and due; once the offered window ends, the old address is hidden, is not reused, and the payer is asked to fetch
+  a fresh quote. **Do not send to an old address once it has been replaced or has expired** — the provider may not
+  pick up a deposit sent after its quote closed. Exchange withdrawals often take longer than a quote lasts, so they
+  may miss it; a wallet you control is more likely to land inside the window.
 - **A payment takes a few minutes to show.** The payer's transaction has to confirm on its own chain, and the
   provider has to deliver on Spark, before the invoice is credited.
-- **A payment that arrives after the invoice expired is still credited to it**, the way BTCPay records any late
-  payment.
+- **A latish payment is still credited if the provider delivers it.** The plugin keeps matching arrivals to a quote
+  for 48 hours after its expiry, so a late delivery the provider does deliver — for instance one that lands after
+  the invoice expired — is still recorded on its invoice, the way BTCPay records any late payment. A deposit sent
+  after the quote closed may never get a provider order at all; that is why the checkout stops offering the address
+  early.
 
 BTCPay's **Reporting** page has a **Flint Stablecoin Payments** report on mainnet. It lists every USDC and USDT
 payment with the payer's network and transaction, what reached the wallet, and the invoice-currency value, which
@@ -101,7 +105,7 @@ merchant needs to chase a payment on the other chain), and what reached the wall
 
 The switch turns both coins on or off together. A store that wants only one can switch the other off in BTCPay's
 own checkout settings, which the plugin respects. Turning it off stops new invoices offering them; every quote
-already shown still settles. The same switch is on the API:
+already shown remains payable until its offered window ends and still settles if paid. The same switch is on the API:
 [`GET`/`PUT /api/v1/stores/{storeId}/spark/stablecoins`](greenfield-api.md).
 
 ## Before you turn it on

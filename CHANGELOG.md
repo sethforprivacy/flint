@@ -4,6 +4,35 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+USDC and USDT deposit addresses now stop being offered 30 seconds before the provider's quote expires,
+instead of staying on offer for an hour past it.
+
+### Fixed
+
+- **USDC and USDT addresses are no longer offered after the provider's quote closes.** The provider's
+  quote lasts about two minutes, and a deposit sent after it may never get an order at all — the
+  production incident that left a late Ethereum USDC deposit at the deposit address. The checkout now
+  stops offering an address `OfferSafetyMargin` (30 seconds) before the provider's expiry, leaves time
+  to send and confirm, hides the old address rather than keeping it on screen with a warning, and asks
+  the payer for a fresh quote. Quote reuse, the store's open-quote cap and the Greenfield payment link
+  all use the same cutoff; a fresh quote inside the offered window is still reused, and the per-invoice
+  quote cap is raised from 10 to 20 so repeated page loads or a re-quote cannot exhaust it. The 48-hour
+  match window and late crediting are unchanged: a deposit the provider does deliver late still
+  credits its invoice once.
+- **Checkout text warns that a fresh quote replaces the old address and that exchange withdrawals can
+  miss the window.** The old address is never shown once expired or withdrawn; the timer that hides it
+  ticks every second.
+
+### Changed
+
+- **USDC/USDT quote lifetime constants reworked for the short window.** `StablecoinPayments.OfferedPastExpiry`
+  (one hour past expiry) is replaced by `OfferSafetyMargin` (30 seconds before expiry), quote reuse
+  keeps a 15-second margin before the cutoff instead of two minutes, and `MaxQuotesPerInvoice` increases
+  from 10 to 20. `docs/stablecoin-payments.md` and `docs/limitations.md` now describe the offered
+  window, the warning around old addresses, and the unchanged late-crediting behavior.
+
 ## [1.4.1] — 2026-12-01
 
 A hardening release from an external deep review of the plugin's whole surface. Every headline claim was
