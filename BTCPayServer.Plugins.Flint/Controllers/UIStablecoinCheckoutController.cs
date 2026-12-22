@@ -115,7 +115,7 @@ public class UIStablecoinCheckoutController : Controller
         paymentRequest = quote.PaymentRequest,
         contract = quote.ContractAddress,
         fee = quote.Fee.ToString(CultureInfo.InvariantCulture),
-        // Not the provider's expiry, which is the life of its price; see StablecoinPayments.OfferedPastExpiry.
+        // The end of the safe-to-send window, before the provider's expiry; see StablecoinPayments.OfferedUntil.
         offeredUntil = StablecoinPayments.OfferedUntil(quote.ExpiresAt).ToUnixTimeSeconds()
     };
 }

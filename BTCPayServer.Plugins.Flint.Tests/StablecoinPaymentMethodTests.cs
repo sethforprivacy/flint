@@ -366,7 +366,7 @@ public class StablecoinPaymentMethodTests
     }
 
     [Fact]
-    public void Checkout_offers_only_networks_it_can_show_and_keeps_an_address_for_an_hour_past_the_price()
+    public void Checkout_offers_only_networks_it_can_show_and_stops_offering_an_address_before_the_provider_expiry()
     {
         var details = Details();
         details.Networks.Add(new StablecoinNetworkOption { Chain = "optimism", Name = "Optimism" });
@@ -376,8 +376,51 @@ public class StablecoinPaymentMethodTests
         Assert.Equal(["ethereum", "base"], data["networks"]!.Select(n => (string)n["chain"]!).ToArray());
         Assert.Null(data["networks"]![0]!["contract"]);
         Assert.Equal(
-            (details.Quote!.ExpiresAt + StablecoinPayments.OfferedPastExpiry).ToUnixTimeSeconds(),
+            StablecoinPayments.OfferedUntil(details.Quote!.ExpiresAt).ToUnixTimeSeconds(),
             (long)data["quote"]!["offeredUntil"]!);
+        Assert.True(StablecoinPayments.OfferedUntil(details.Quote!.ExpiresAt) < details.Quote!.ExpiresAt);
+    }
+
+    [Fact]
+    public void A_quote_past_its_offered_cutoff_is_withdrawn_without_showing_the_old_address()
+    {
+        // Stop offering shortly before the provider expiry, hiding the old address so a payer cannot copy or keep
+        // sending to an address whose provider quote is about to close.
+        var details = Details();
+        details.Quote!.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(5); // cutoff is 25 seconds in the past
+
+        var (model, data) = Checkout(details, destination: "0xdep");
+
+        Assert.Equal(JTokenType.Null, data["quote"]!.Type);
+        Assert.Null(model.InvoiceBitcoinUrl);
+        Assert.Null(model.InvoiceBitcoinUrlQR);
+        Assert.Equal("q1", (string?)data["withdrawn"]!["id"]);
+        Assert.Equal("base", (string?)data["withdrawn"]!["chain"]);
+        Assert.Equal("expired", (string?)data["withdrawn"]!["reason"]);
+    }
+
+    [Fact]
+    public void The_checkout_hides_an_expired_address_and_offers_a_fresh_quote_without_auto_refreshing()
+    {
+        // Script in a Razor view has no unit runner: pin the branch order and the strings the safety rule needs.
+        // The expired branch must precede the quote branch so the old address is never rendered while expired, and
+        // refreshing is a payer action (bounded by MaxQuotesPerInvoice), not an unbounded background loop.
+        var view = File.ReadAllText(Path.Combine(
+            RepoPaths.Plugin, "Views", "Shared", "Spark", "StablecoinCheckout.cshtml"));
+        var expiredBranch = view.IndexOf("id=\"FlintStablecoinExpired\"", StringComparison.Ordinal);
+        var quoteBranch = view.IndexOf("<template v-else-if=\"quote && !picking\">", StringComparison.Ordinal);
+
+        Assert.True(expiredBranch >= 0);
+        Assert.True(quoteBranch > expiredBranch, "the expired warning must be checked before the address is rendered");
+        Assert.Contains("this.quote.offeredUntil <= this.now", view);
+        Assert.DoesNotContain("<p v-if=\"expired\"", view);
+        Assert.Contains("Do not send anything to it.", view);
+        Assert.Contains("data.withdrawn.reason === 'expired'", view);
+        Assert.Contains("Exchange withdrawals can take", view);
+        Assert.Contains("do not send to the old one", view);
+        Assert.Contains("v-on:click=\"requestQuote\"", view);
+        // The timer ticks every second, so an address is hidden promptly at its cutoff.
+        Assert.Contains("this.now = Math.floor(Date.now() / 1000); }, 1000);", view);
     }
 
     [Fact]
@@ -457,6 +500,10 @@ public class StablecoinPaymentMethodTests
         // And by a replaced wallet: the link would pay the old one.
         details.Quote!.WalletTag = "wallet-of-store-1-old";
         Assert.Null(link.GetPaymentLink(Prompt("0xdep", 10m), null));
+        // And once its offered window has ended: the link must not hand out an expired provider quote.
+        details.Quote!.WalletTag = "wallet-of-store-1";
+        details.Quote!.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(5);
+        Assert.Null(link.GetPaymentLink(Prompt("0xdep", 10m), null));
 
         details.Quote = null;
         Assert.Null(link.GetPaymentLink(Prompt(null, 10m), null));
@@ -499,9 +546,9 @@ public class StablecoinPaymentMethodTests
     [Fact]
     public async Task A_quote_expiring_at_the_end_of_the_calendar_is_answered_not_thrown()
     {
-        // SparkSdkClient.FromUnixSeconds clamps an absurd provider expiry to the last representable second, and the
-        // hour the checkout keeps an address past its price used to overflow from there — inside the anonymous
-        // endpoint, where an escaped exception restarts the server.
+        // SparkSdkClient.FromUnixSeconds clamps an absurd provider expiry to the last representable second; the
+        // checkout still has to compute its cutoff without overflowing on the anonymous endpoint, where an escaped
+        // exception restarts the server.
         var sdk = new FakeSparkSdkClient { ReceiveQuoteExpiresAt = DateTimeOffset.MaxValue };
         var runtime = new FakeSparkStoreRuntime();
         runtime.Clients["store-1"] = sdk;
@@ -515,21 +562,26 @@ public class StablecoinPaymentMethodTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         var body = JObject.FromObject(ok.Value!);
-        Assert.Equal(DateTimeOffset.MaxValue.ToUnixTimeSeconds(), (long)body["quote"]!["offeredUntil"]!);
+        Assert.Equal(
+            StablecoinPayments.OfferedUntil(DateTimeOffset.MaxValue).ToUnixTimeSeconds(),
+            (long)body["quote"]!["offeredUntil"]!);
     }
 
     [Fact]
-    public void The_time_a_quote_is_offered_for_saturates_at_the_end_of_the_calendar()
+    public void The_time_a_quote_is_offered_for_saturates_at_the_start_of_the_calendar()
     {
-        Assert.Equal(DateTimeOffset.MaxValue, StablecoinPayments.OfferedUntil(DateTimeOffset.MaxValue));
-        Assert.Equal(DateTimeOffset.MaxValue,
-            StablecoinPayments.OfferedUntil(DateTimeOffset.MaxValue - TimeSpan.FromMinutes(1)));
-        // An offset that puts the local clock nearer the end than the instant is must not overflow either.
-        var nearEnd = new DateTimeOffset(DateTime.MaxValue.AddHours(-2), TimeSpan.Zero).ToOffset(TimeSpan.FromHours(1.5));
-        Assert.Equal(nearEnd.UtcDateTime.AddHours(1), StablecoinPayments.OfferedUntil(nearEnd).UtcDateTime);
+        Assert.Equal(DateTimeOffset.MinValue, StablecoinPayments.OfferedUntil(DateTimeOffset.MinValue));
+        Assert.Equal(DateTimeOffset.MinValue,
+            StablecoinPayments.OfferedUntil(DateTimeOffset.MinValue + TimeSpan.FromSeconds(10)));
+        // An offset that puts the local clock nearer the start than the instant is must not underflow either.
+        var nearStart = new DateTimeOffset(DateTime.MinValue.AddHours(2), TimeSpan.Zero).ToOffset(TimeSpan.FromHours(-1.5));
+        Assert.Equal(nearStart.UtcDateTime - StablecoinPayments.OfferSafetyMargin,
+            StablecoinPayments.OfferedUntil(nearStart).UtcDateTime);
 
         var ordinary = new DateTimeOffset(2026, 9, 28, 12, 0, 0, TimeSpan.Zero);
-        Assert.Equal(ordinary + StablecoinPayments.OfferedPastExpiry, StablecoinPayments.OfferedUntil(ordinary));
+        Assert.Equal(ordinary - StablecoinPayments.OfferSafetyMargin, StablecoinPayments.OfferedUntil(ordinary));
+        Assert.True(StablecoinPayments.IsOffered(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin - TimeSpan.FromSeconds(1)));
+        Assert.False(StablecoinPayments.IsOffered(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin));
     }
 
     #endregion

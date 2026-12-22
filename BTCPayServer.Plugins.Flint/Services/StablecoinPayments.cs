@@ -84,49 +84,52 @@ public static class StablecoinPayments
     public static readonly TimeSpan MatchWindow = TimeSpan.FromHours(48);
 
     /// <summary>
-    /// How long past the provider's own expiry a quote's address stays on the checkout, and is reused for the same
-    /// network and due.
+    /// How long before the provider's own quote expiry an address stops being offered to payers, leaving time to
+    /// send and confirm the transfer before the provider's order window closes.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The provider's expiry is the life of its <em>price</em> — about two minutes, measured on mainnet — not of its
-    /// address. The SDK calls it "not authoritative for the receive lifecycle": the provider reprices a deposit that
-    /// arrives later, and the SDK keeps watching an unpaid quote for a day past it. Treating those two minutes as
-    /// the address's life told payers to fetch a new address before most wallets could have sent to the first, and
-    /// minted a provider row each time they did.
+    /// The provider's expiry is about two minutes from the quote, measured on mainnet. An address shown past it
+    /// depends on late-deposit handling the provider does not guarantee: a deposit that confirms after the provider's
+    /// expiry may never get an order at all, leaving the funds at the deposit address. Thirty seconds is enough for
+    /// a normal wallet transfer to broadcast and confirm on the supported chains (Ethereum being the slowest at
+    /// roughly one block per twelve seconds) and for the provider to create its order before the quote expires.
     /// </para>
     /// <para>
-    /// A reprice changes nothing for the payer, who sends the amount the quote asked for, and nothing for the
-    /// invoice, which is credited with what was sent; it moves how much bitcoin reaches the wallet, the same
-    /// exposure any crypto invoice carries between its rate and its payment. An hour keeps an address on screen
-    /// while a payer funds a wallet or waits on an exchange withdrawal, and ends 23 hours before the SDK stops
-    /// watching it.
+    /// This cutoff is only what the checkout offers, the quote path reuses and the store's open-quote cap counts.
+    /// <see cref="MatchWindow"/> and late crediting are deliberately untouched: a deposit the provider does deliver
+    /// for an old quote still credits its invoice.
     /// </para>
     /// </remarks>
-    public static readonly TimeSpan OfferedPastExpiry = TimeSpan.FromHours(1);
+    public static readonly TimeSpan OfferSafetyMargin = TimeSpan.FromSeconds(30);
 
-    /// <summary>Until when a quote the provider says expires at <paramref name="expiresAt"/> is offered to payers.</summary>
+    /// <summary>Until when a quote the provider says expires at <paramref name="expiresAt"/> is safe to send to.</summary>
     /// <remarks>
     /// <b>Saturates rather than overflows.</b> The expiry is the provider's, read through the SDK, which clamps an
-    /// absurd one to the last representable second (<c>SparkSdkClient.FromUnixSeconds</c>); adding an hour to that
-    /// throws, and this runs on the anonymous checkout's request path, where an exception from plugin code disables
-    /// the plugin and restarts the server. A quote that far out is offered "forever", which is what it claims.
+    /// absurd one to the last representable second (<c>SparkSdkClient.FromUnixSeconds</c>); subtracting the margin
+    /// from the first instant of the calendar would throw, and this runs on the anonymous checkout's request path,
+    /// where an exception from plugin code disables the plugin and restarts the server.
     /// </remarks>
     public static DateTimeOffset OfferedUntil(DateTimeOffset expiresAt)
     {
-        // In UTC, where the headroom is the instant's own: a positive offset puts the local clock closer to the end
-        // of the calendar than the instant is, and it is the local clock the addition checks.
+        // In UTC, where the headroom is the instant's own: a positive offset puts the local clock nearer the start
+        // of the calendar than the instant is, and it is the local clock the subtraction checks.
         var utc = expiresAt.ToUniversalTime();
-        return utc > DateTimeOffset.MaxValue - OfferedPastExpiry ? DateTimeOffset.MaxValue : utc + OfferedPastExpiry;
+        return utc < DateTimeOffset.MinValue + OfferSafetyMargin ? DateTimeOffset.MinValue : utc - OfferSafetyMargin;
     }
+
+    /// <summary>Whether a quote expiring at <paramref name="expiresAt"/> is still offered at <paramref name="now"/>.</summary>
+    /// <remarks>At the cutoff itself the address is no longer offered: the window is half-open at the safe end.</remarks>
+    public static bool IsOffered(DateTimeOffset expiresAt, DateTimeOffset now) => OfferedUntil(expiresAt) > now;
 
     /// <summary>Quotes one invoice may request across every network, so a checkout page cannot mint without bound.</summary>
     /// <remarks>
-    /// Every quote is a provider row the SDK polls for a day, whether or not it is paid. Ten covers a payer
-    /// trying several networks and coming back after a quote expired; past that the page says to use what it
-    /// already has.
+    /// Every quote is a provider row the SDK polls for a day, whether or not it is paid. Twenty covers a payer
+    /// trying several networks and a page that has had a few quotes expire over its lifetime; once a quote expires
+    /// the checkout asks the payer to fetch a fresh one rather than auto-refreshing in a loop, and past the cap the
+    /// page says to pay another way or start a new invoice.
     /// </remarks>
-    public const int MaxQuotesPerInvoice = 10;
+    public const int MaxQuotesPerInvoice = 20;
 
     /// <summary>
     /// Unsettled quotes one store may have on offer to payers (before <see cref="OfferedUntil"/>) before new ones are
