@@ -176,7 +176,12 @@ else
       echo "    $local_image is already present locally"
       continue
     fi
-    remote="$image_prefix/${local_image%%:*}:$CASHU_REGTEST_SHA"
+    # Both the fixture pin and the image's own compose tag are in the published tag. The
+    # operator image's compose tag is the fork commit from the SDK 0.32 patch, so changing the
+    # patch alone produces a new tag (and a fresh pull/build) instead of silently pulling the
+    # old operator under a new local name.
+    local_tag="${local_image##*:}"
+    remote="$image_prefix/${local_image%%:*}:$CASHU_REGTEST_SHA-$local_tag"
     echo "    pulling $remote"
     if docker pull --quiet --platform linux/amd64 "$remote" >/dev/null 2>&1 \
       && docker tag "$remote" "$local_image"; then
