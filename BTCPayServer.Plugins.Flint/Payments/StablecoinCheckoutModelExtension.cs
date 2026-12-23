@@ -112,12 +112,16 @@ public sealed class StablecoinCheckoutModelExtension : ICheckoutModelExtension
                 nameof(Controllers.UIStablecoinCheckoutController.Quote),
                 "UIStablecoinCheckout",
                 new { invoiceId = context.InvoiceEntity.Id, paymentMethodId = PaymentMethodId.ToString() }),
+            // BTCPay's own checkout status endpoint: the component refetches it at the quote cutoff because the
+            // core page may be sitting on its websocket and receive no event for a quote expiring.
+            statusUrl = context.UrlHelper.Action(
+                "GetStatus", "UIInvoice", new { invoiceId = context.InvoiceEntity.Id }),
             // Filtered here as well as at invoice creation, so an invoice made before a network lost its place
             // (or before networks needed an icon) offers only what the checkout can show.
             networks = details.Networks
                 .Where(n => StablecoinPayments.NetworkIcon(n.Chain) is not null)
                 .Select(n => new { chain = n.Chain, name = n.Name }),
-            quote = current && quote is not null ? Controllers.UIStablecoinCheckoutController.ToResponse(quote) : null,
+            quote = current && quote is not null ? Controllers.UIStablecoinCheckoutController.ToResponse(quote, now) : null,
             // The quote the prompt last showed, once it is no longer offered. The payer's page may still hold it from
             // its own quote request, and must stop showing it and send the payer for a fresh one — see IsCurrent.
             withdrawn = !current && quote is not null

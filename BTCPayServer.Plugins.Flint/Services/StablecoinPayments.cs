@@ -91,9 +91,10 @@ public static class StablecoinPayments
     /// <para>
     /// The provider's expiry is about two minutes from the quote, measured on mainnet. An address shown past it
     /// depends on late-deposit handling the provider does not guarantee: a deposit that confirms after the provider's
-    /// expiry may never get an order at all, leaving the funds at the deposit address. Thirty seconds is enough for
-    /// a normal wallet transfer to broadcast and confirm on the supported chains (Ethereum being the slowest at
-    /// roughly one block per twelve seconds) and for the provider to create its order before the quote expires.
+    /// expiry may never get an order at all, leaving the funds at the deposit address. Thirty seconds is a target,
+    /// not a guarantee: it leaves most wallet transfers room to broadcast and confirm on the supported chains
+    /// (Ethereum is the slowest at roughly one block per twelve seconds) and for the provider to create its order
+    /// before the quote expires. Network congestion and exchange withdrawals can still miss the window.
     /// </para>
     /// <para>
     /// This cutoff is only what the checkout offers, the quote path reuses and the store's open-quote cap counts.
@@ -121,6 +122,18 @@ public static class StablecoinPayments
     /// <summary>Whether a quote expiring at <paramref name="expiresAt"/> is still offered at <paramref name="now"/>.</summary>
     /// <remarks>At the cutoff itself the address is no longer offered: the window is half-open at the safe end.</remarks>
     public static bool IsOffered(DateTimeOffset expiresAt, DateTimeOffset now) => OfferedUntil(expiresAt) > now;
+
+    /// <summary>Whole seconds until a quote stops being offered, rounded up and never negative.</summary>
+    /// <remarks>
+    /// Sent to the checkout alongside the absolute <c>offeredUntil</c> so the browser can count down on a
+    /// monotonic clock: a payer's wall clock can be minutes fast or slow, and comparing it to a server timestamp
+    /// showed an expired address for minutes or hid a live one. Rounded up so a live quote is never shown as 0s.
+    /// </remarks>
+    public static long OfferedSecondsRemaining(DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        var remaining = OfferedUntil(expiresAt) - now;
+        return remaining <= TimeSpan.Zero ? 0 : (long)Math.Ceiling(remaining.TotalSeconds);
+    }
 
     /// <summary>Quotes one invoice may request across every network, so a checkout page cannot mint without bound.</summary>
     /// <remarks>

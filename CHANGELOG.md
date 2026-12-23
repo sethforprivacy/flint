@@ -14,16 +14,25 @@ instead of staying on offer for an hour past it.
 - **USDC and USDT addresses are no longer offered after the provider's quote closes.** The provider's
   quote lasts about two minutes, and a deposit sent after it may never get an order at all — the
   production incident that left a late Ethereum USDC deposit at the deposit address. The checkout now
-  stops offering an address `OfferSafetyMargin` (30 seconds) before the provider's expiry, leaves time
-  to send and confirm, hides the old address rather than keeping it on screen with a warning, and asks
-  the payer for a fresh quote. Quote reuse, the store's open-quote cap and the Greenfield payment link
-  all use the same cutoff; a fresh quote inside the offered window is still reused, and the per-invoice
-  quote cap is raised from 10 to 20 so repeated page loads or a re-quote cannot exhaust it. The 48-hour
-  match window and late crediting are unchanged: a deposit the provider does deliver late still
-  credits its invoice once.
+  targets stopping an address `OfferSafetyMargin` (30 seconds) before the provider's expiry, hides the
+  old address rather than keeping it on screen, and asks the payer for a fresh quote. That margin is a
+  target, not a guarantee: congestion and exchange withdrawals can still miss it. Quote reuse, the
+  store's open-quote cap and the Greenfield payment link all use the same cutoff; a fresh quote inside
+  the offered window is still reused, and the per-invoice quote cap is raised from 10 to 20 so routine
+  page loads do not burn through it (it is still finite). The 48-hour match window and late crediting
+  are unchanged: a deposit the provider does deliver late still credits its invoice once.
+- **A payer who already sent is told not to pay again.** When a quote expires while a sent payment is
+  still in flight, both the local-expiry and server-withdrawn messages lead with “Already sent it?
+  Don't pay again — it can take a few minutes to show here,” and offer a fresh quote only to someone who
+  has not sent.
+- **The quote countdown no longer trusts the payer's wall clock.** The server sends the seconds
+  remaining alongside `offeredUntil`; the checkout counts down from `performance.now()` and refetches
+  BTCPay's status once at the cutoff, because the core websocket does not send an event for a quote
+  expiring. A slow or fast browser clock can no longer keep an expired address on screen or hide a live
+  one, and the absolute `offeredUntil` stays for Cake Pay/integrators. The visibility timer ticks every
+  250ms.
 - **Checkout text warns that a fresh quote replaces the old address and that exchange withdrawals can
-  miss the window.** The old address is never shown once expired or withdrawn; the timer that hides it
-  ticks every second.
+  miss the window.** The old address is never shown once expired or withdrawn.
 
 ### Changed
 

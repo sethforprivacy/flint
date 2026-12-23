@@ -70,13 +70,16 @@
 - **Testnet and signet are unsupported**, because the SDK only offers mainnet and regtest.
 - **USDC and USDT at checkout** ([Accepting USDC and USDT](stablecoin-payments.md)) have their own list:
   - **Mainnet only**, and not testable anywhere else: the provider serves no other network, so the unit tests run
-    against a fake modelled on the SDK's real shapes, and the path has been exercised on mainnet up to a live quote
-    and a checkout, not yet a paid invoice.
-  - **A quote's address is only offered shortly before the provider's expiry.** The provider quote lasts about
-    two minutes; the checkout stops offering the address 30 seconds before it expires and asks the payer to fetch a
-    fresh quote. An old address is hidden and never reused, because the provider may not create an order for a
-    deposit sent after the quote closed. Exchange withdrawals can take longer than a quote lasts. A late deposit
-    the provider does deliver is still matched to its old quote and credited, within the 48-hour match window.
+    against a fake modelled on the SDK's real shapes; the path has been exercised on mainnet through live quotes,
+    checkout, a paid USDT invoice, its invoice credit and the reporting entry.
+  - **A quote's address stops being offered shortly before the provider's expiry.** The provider quote lasts about
+    two minutes; the checkout targets stopping 30 seconds before it expires and asks the payer to fetch a fresh
+    quote. The countdown uses the server's remaining seconds and a monotonic browser clock, not the payer's wall
+    clock. An old address is hidden and never reused, because the provider may not create an order for a deposit
+    sent after the quote closed. Exchange withdrawals can take longer than a quote lasts. A late deposit the
+    provider does deliver is still matched to its old quote and credited, within the 48-hour match window.
+    When it settles after the provider's quote expiry it is valued at the live BTC rate (within 2% spread), since
+    the SDK reports delivery time rather than deposit time; a sharp move can read as a part-payment.
   - **One quote, one transaction, the exact amount.** A payment is matched to its quote by the provider's figures
     for that quote, never by who sent it. A different amount is credited with what arrived when its quote can still
     be told apart; one that cannot is left in the wallet and reported once in BTCPay's log for a human.
@@ -94,7 +97,8 @@
     its invoice: whatever the provider delivers for it is the old wallet's, reachable only with the old phrase.
     Replace a phrase when no USDC or USDT invoice is open.
   - **Quotes are bounded**: twenty per invoice and 500 still on offer per store, since each is a provider order the
-    SDK watches for a day. Only quotes a payer can still be shown count towards the store's 500.
+    SDK watches for a day. Only quotes a payer can still be shown count towards the store's 500. Twenty is finite:
+    all eight networks across both coins use sixteen of them.
 - **The SDK's own log cannot be turned up to `trace`, on purpose.** The plugin installs the Rust SDK's
   logging subscriber, which writes `<DataDir>/Plugins/Flint/logs/sdk.log` *and* forwards every line into
   BTCPay's log. What it emits at each level was read line by line against a throwaway regtest wallet: at

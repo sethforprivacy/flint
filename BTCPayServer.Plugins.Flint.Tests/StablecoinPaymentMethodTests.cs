@@ -212,6 +212,8 @@ public class StablecoinPaymentMethodTests
         // The QR code is the payment request too, so a scanning wallet fills in the amount.
         Assert.Equal("ethereum:0xabc@8453/transfer?address=0xdep&uint256=10080000", model.InvoiceBitcoinUrlQR);
         Assert.Equal("UIStablecoinCheckout/Quote?invoiceId=invoice-1&paymentMethodId=USDC-FLINT", (string?)data["quoteUrl"]);
+        Assert.Equal("UIInvoice/GetStatus?invoiceId=invoice-1", (string?)data["statusUrl"]);
+        Assert.InRange((long)data["quote"]!["offeredSecondsRemaining"]!, 500L, 600L);
     }
 
     /// <summary>An <see cref="IUrlHelper"/> that spells out the action it was asked for, for asserting on.</summary>
@@ -400,11 +402,11 @@ public class StablecoinPaymentMethodTests
     }
 
     [Fact]
-    public void The_checkout_hides_an_expired_address_and_offers_a_fresh_quote_without_auto_refreshing()
+    public void The_checkout_hides_an_expired_address_and_leads_with_the_already_sent_reassurance()
     {
-        // Script in a Razor view has no unit runner: pin the branch order and the strings the safety rule needs.
         // The expired branch must precede the quote branch so the old address is never rendered while expired, and
-        // refreshing is a payer action (bounded by MaxQuotesPerInvoice), not an unbounded background loop.
+        // both the local-expiry and server-withdrawn branches must reassure a payer who has already sent before
+        // offering a fresh quote.
         var view = File.ReadAllText(Path.Combine(
             RepoPaths.Plugin, "Views", "Shared", "Spark", "StablecoinCheckout.cshtml"));
         var expiredBranch = view.IndexOf("id=\"FlintStablecoinExpired\"", StringComparison.Ordinal);
@@ -412,15 +414,16 @@ public class StablecoinPaymentMethodTests
 
         Assert.True(expiredBranch >= 0);
         Assert.True(quoteBranch > expiredBranch, "the expired warning must be checked before the address is rendered");
-        Assert.Contains("this.quote.offeredUntil <= this.now", view);
         Assert.DoesNotContain("<p v-if=\"expired\"", view);
         Assert.Contains("Do not send anything to it.", view);
         Assert.Contains("data.withdrawn.reason === 'expired'", view);
         Assert.Contains("Exchange withdrawals can take", view);
         Assert.Contains("do not send to the old one", view);
         Assert.Contains("v-on:click=\"requestQuote\"", view);
-        // The timer ticks every second, so an address is hidden promptly at its cutoff.
-        Assert.Contains("this.now = Math.floor(Date.now() / 1000); }, 1000);", view);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(
+            view, "Already sent it\\? Don't pay again — it can take a few minutes to show here\\.").Count);
+        Assert.Contains("id=\"FlintStablecoinCountdown\"", view);
+        Assert.Contains("{{ remainingTimeText }}", view);
     }
 
     [Fact]
@@ -565,6 +568,7 @@ public class StablecoinPaymentMethodTests
         Assert.Equal(
             StablecoinPayments.OfferedUntil(DateTimeOffset.MaxValue).ToUnixTimeSeconds(),
             (long)body["quote"]!["offeredUntil"]!);
+        Assert.True((long)body["quote"]!["offeredSecondsRemaining"]! > 0);
     }
 
     [Fact]
@@ -582,6 +586,10 @@ public class StablecoinPaymentMethodTests
         Assert.Equal(ordinary - StablecoinPayments.OfferSafetyMargin, StablecoinPayments.OfferedUntil(ordinary));
         Assert.True(StablecoinPayments.IsOffered(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin - TimeSpan.FromSeconds(1)));
         Assert.False(StablecoinPayments.IsOffered(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin));
+        Assert.Equal(30, StablecoinPayments.OfferedSecondsRemaining(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin - TimeSpan.FromSeconds(30)));
+        Assert.Equal(1, StablecoinPayments.OfferedSecondsRemaining(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin - TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(0, StablecoinPayments.OfferedSecondsRemaining(ordinary, ordinary - StablecoinPayments.OfferSafetyMargin));
+        Assert.Equal(0, StablecoinPayments.OfferedSecondsRemaining(ordinary, ordinary));
     }
 
     #endregion

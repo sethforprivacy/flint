@@ -56,19 +56,29 @@ another network rather than shown the provider's error.
 ## Timing
 
 - **A quote lasts about two minutes, and its address stops being offered 30 seconds before the provider's expiry.**
-  That leaves time for the transfer to confirm and the provider to create its order before the quote closes. The
-  checkout keeps the same address on screen while the quote is still offered, and reuses it for the same network
-  and due; once the offered window ends, the old address is hidden, is not reused, and the payer is asked to fetch
-  a fresh quote. **Do not send to an old address once it has been replaced or has expired** — the provider may not
-  pick up a deposit sent after its quote closed. Exchange withdrawals often take longer than a quote lasts, so they
-  may miss it; a wallet you control is more likely to land inside the window.
+  That is a safety target, not a guarantee: it leaves most wallet transfers time to confirm and the provider time
+  to create its order before the quote closes, but network congestion and exchange withdrawals can still miss it.
+  The checkout shows a countdown based on the server's remaining seconds (not the payer's clock), keeps the same
+  address on screen while the quote is still offered, and reuses it for the same network and due; once the offered
+  window ends, the old address is hidden, is not reused, and the payer is asked to fetch a fresh quote.
+  **Do not send to an old address once it has been replaced or has expired** — the provider may not pick up a
+  deposit sent after its quote closed. A wallet you control is more likely to land inside the window than an
+  exchange withdrawal.
 - **A payment takes a few minutes to show.** The payer's transaction has to confirm on its own chain, and the
-  provider has to deliver on Spark, before the invoice is credited.
-- **A latish payment is still credited if the provider delivers it.** The plugin keeps matching arrivals to a quote
+  provider has to deliver on Spark, before the invoice is credited. If the quote expires while a sent payment is
+  still in flight, the checkout says **Already sent it? Don't pay again** and keeps that message until the payment
+  appears, rather than inviting a second payment.
+- **A late payment is still credited if the provider delivers it.** The plugin keeps matching arrivals to a quote
   for 48 hours after its expiry, so a late delivery the provider does deliver — for instance one that lands after
   the invoice expired — is still recorded on its invoice, the way BTCPay records any late payment. A deposit sent
   after the quote closed may never get a provider order at all; that is why the checkout stops offering the address
-  early.
+  early. When a delivery settles after the provider's quote expiry, the plugin values it at the live BTC rate
+  (within a 2% spread tolerance) because the SDK does not report the deposit confirmation time; a sharp price move
+  between send and delivery can therefore read as a part-payment.
+- **Greenfield's `destination` is not a payment instruction.** While a quote is offered, the invoice payment-methods
+  endpoint's `paymentLink` is the current quote's payment request; once the quote expires or is withdrawn,
+  `paymentLink` is null and `destination`/`additionalData.quote` may still show the last address for history.
+  Integrators must pay only `paymentLink` and must never send to `destination` after `paymentLink` is null.
 
 BTCPay's **Reporting** page has a **Flint Stablecoin Payments** report on mainnet. It lists every USDC and USDT
 payment with the payer's network and transaction, what reached the wallet, and the invoice-currency value, which

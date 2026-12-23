@@ -35,7 +35,8 @@ public class SparkErrorsTests
             // tokenIdentifier is null for a sat shortfall, set only when a token balance is short.
             new SdkException.InsufficientFunds(null),
             new SdkException.MissingUtxo("tx", 0),
-            new SdkException.OptimizationAlreadyRunning()
+            new SdkException.OptimizationAlreadyRunning(),
+            new SdkException.ConversionAmountOutOfRange("Conversion amount is out of range", true, 1_000, docsUrl: null)
         ];
 
         foreach (var error in errors)
@@ -68,6 +69,15 @@ public class SparkErrorsTests
     /// safely." in place of the message: the scrubber's patterns carried a wall-clock match timeout, and a busy
     /// machine tripped it. <c>SparkLogScrubberTests</c> is where that regression is reproduced and pinned.
     /// </remarks>
+    [Fact]
+    public void Describe_gives_the_conversion_refusal_reason()
+    {
+        var described = SparkErrors.Describe(new SdkException.ConversionAmountOutOfRange(
+            "@v1=Amount is below the minimum for this conversion", true, 1_000, docsUrl: null));
+
+        Assert.Equal("Amount is below the minimum for this conversion", described);
+    }
+
     [Fact]
     public void Describe_gives_a_plain_message_for_a_disposed_instance()
     {
