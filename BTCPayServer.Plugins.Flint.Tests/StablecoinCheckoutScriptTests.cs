@@ -82,11 +82,20 @@ public class StablecoinCheckoutScriptTests
         let wall = 1700000000000;
         let fetchCount = 0;
         const timers = [];
+        const listeners = {};
+        const listenerStore = {
+            addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
+            removeEventListener(name, fn) {
+                listeners[name] = (listeners[name] || []).filter(x => x !== fn);
+            }
+        };
         const context = {
             Vue: { component: (_name, d) => { definition = d; } },
             VueQrcode: {},
             Date: { now: () => wall },
             performance: { now: () => monotonic },
+            document: listenerStore,
+            window: listenerStore,
             setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
             clearInterval: () => {},
             console
@@ -112,8 +121,8 @@ public class StablecoinCheckoutScriptTests
 
         const quote = {
             id: 'q1', chain: 'base', asset: 'USDC',
-            // Absolute wall timestamp is deliberately unrelated to the fake wall clock below; the component must
-            // use offeredSecondsRemaining anchored to performance.now(), never this value against Date.now().
+            // Absolute offeredUntil is deliberately unrelated to the fake clock; the component must use
+            // offeredSecondsRemaining anchored to both clocks, not offeredUntil against the wall clock.
             offeredUntil: 999999999,
             offeredSecondsRemaining: 89
         };
@@ -128,48 +137,74 @@ public class StablecoinCheckoutScriptTests
                 statusUrl: '/status'
             }
         };
-        const inst = makeInstance(model);
-        inst.chain = 'base';
 
-        assert(inst.remainingSeconds === 89, 'initial seconds: ' + inst.remainingSeconds);
-        assert(inst.remainingTimeText === '01:29', 'initial text: ' + inst.remainingTimeText);
-        assert(!inst.expired, 'quote started expired');
-
-        // A payer's wall clock can be minutes out in either direction: both must leave the countdown alone.
-        wall = 1700000000000 - 300000;
-        monotonic = 88000;
-        inst.monotonicNow = monotonic;
-        assert(inst.remainingSeconds === 1, 'slow wall clock changed remaining: ' + inst.remainingSeconds);
-        assert(!inst.expired, 'slow wall clock expired a live quote');
-
-        wall = 1700000000000 + 300000;
-        monotonic = 89000;
-        inst.monotonicNow = monotonic;
-        assert(inst.expired, 'quote did not expire at the monotonic cutoff');
-        assert(inst.remainingSeconds === 0, 'remaining not zero at cutoff: ' + inst.remainingSeconds);
-        inst.refreshStatusAtCutoff();
-        inst.refreshStatusAtCutoff();
-        assert(fetchCount === 1, 'status refetch count at cutoff: ' + fetchCount);
-
-        // Fast wall clock must not hide a live quote either.
-        wall = 1700000000000 + 95000;
-        monotonic = 0;
-        const fast = makeInstance({ ...model, flintStablecoin: { ...model.flintStablecoin, quote: { ...quote, id: 'q-fast' } } });
-        fast.chain = 'base';
-        assert(!fast.expired, 'fast wall clock hid a live quote');
-        assert(fast.remainingSeconds === 89, 'fast wall clock changed seconds');
+        // A wall clock that is simply set wrong cancels out of the elapsed-time comparison.
+        for (const offset of [-300000, 300000]) {
+            wall = 1700000000000 + offset;
+            monotonic = 0;
+            fetchCount = 0;
+            const wrong = makeInstance({ ...model, flintStablecoin: { ...model.flintStablecoin, quote: { ...quote, id: 'q-wrong-' + offset } } });
+            wrong.chain = 'base';
+            assert(wrong.remainingSeconds === 89, 'wrong wall clock changed seconds: ' + wrong.remainingSeconds);
+            assert(!wrong.expired, 'wrong wall clock expired a live quote');
+            monotonic = 88000;
+            wall += 88000;
+            wrong.monotonicNow = monotonic;
+            wrong.wallNow = wall;
+            assert(wrong.remainingSeconds === 1, 'wrong wall clock altered countdown: ' + wrong.remainingSeconds);
+            assert(!wrong.expired, 'wrong wall clock expired before cutoff');
+            monotonic = 89000;
+            wall += 1000;
+            wrong.monotonicNow = monotonic;
+            wrong.wallNow = wall;
+            assert(wrong.expired, 'quote did not expire at cutoff');
+            assert(wrong.remainingSeconds === 0, 'remaining not zero at cutoff: ' + wrong.remainingSeconds);
+            wrong.refreshStatusAtCutoff();
+            wrong.refreshStatusAtCutoff();
+            assert(fetchCount === 1, 'status refetch count at cutoff: ' + fetchCount);
+        }
 
         // Mounted starts a 250ms timer; its first tick at the cutoff hides the address and refetches once.
+        wall = 1700000000000;
         monotonic = 0;
+        fetchCount = 0;
+        timers.length = 0;
         const timerInstance = makeInstance({ ...model, flintStablecoin: { ...model.flintStablecoin, quote: { ...quote, id: 'q-timer' } } });
         timerInstance.chain = 'base';
-        if (definition.mounted)
-            definition.mounted.call(timerInstance);
+        definition.mounted.call(timerInstance);
         assert(timers.length === 1 && timers[0].ms === 250, 'timer cadence: ' + JSON.stringify(timers.map(t => t.ms)));
         monotonic = 89000;
+        wall += 89000;
         timers[0].fn();
         assert(timerInstance.expired, 'timer did not expire the quote');
         assert(timerInstance.remainingSeconds === 0, 'timer remaining: ' + timerInstance.remainingSeconds);
-        assert(fetchCount === 2, 'timer refetch count: ' + fetchCount);
+        assert(fetchCount === 1, 'timer refetch count: ' + fetchCount);
+
+        // Phone sleep: performance.now() can pause while wall time advances. After 20s awake and 5 minutes
+        // asleep the quote is past its cutoff; waking the page (visibilitychange/pageshow) must expire it and
+        // refetch status once, without waiting for a throttled timer.
+        wall = 1700000000000;
+        monotonic = 0;
+        fetchCount = 0;
+        timers.length = 0;
+        for (const name of Object.keys(listeners)) listeners[name] = [];
+        const sleep = makeInstance({ ...model, flintStablecoin: { ...model.flintStablecoin, quote: { ...quote, id: 'q-sleep' } } });
+        sleep.chain = 'base';
+        definition.mounted.call(sleep);
+        monotonic = 20000;
+        wall += 20000;
+        timers[0].fn();
+        assert(sleep.remainingSeconds === 69, 'awake seconds wrong: ' + sleep.remainingSeconds);
+        assert(!sleep.expired, 'expired while awake');
+        // Five minutes of phone sleep: the monotonic clock is frozen, wall time moves on.
+        wall += 300000;
+        for (const fn of listeners.visibilitychange || []) fn();
+        assert(sleep.expired, 'sleeping phone left the quote live');
+        assert(sleep.remainingSeconds === 0, 'sleeping phone remaining: ' + sleep.remainingSeconds);
+        assert(fetchCount === 1, 'wake refetch count: ' + fetchCount);
+        // pageshow and the next (now throttled) timer tick must not refetch again for the same quote.
+        for (const fn of listeners.pageshow || []) fn();
+        timers[0].fn();
+        assert(fetchCount === 1, 'wake refetched more than once: ' + fetchCount);
         """;
 }
