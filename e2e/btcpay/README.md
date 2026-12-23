@@ -27,8 +27,11 @@ FLINT_BTCPAY_E2E=$PWD/btcpay.json \
 ../local-regtest/down.sh
 ```
 
-`up.sh` is idempotent against live containers: it reuses the store and leaves a running wallet alone. A
-clean slate is `down.sh` then `up.sh`, which gets a fresh Postgres and therefore a fresh store.
+`up.sh` is idempotent against live containers: it reuses the store and leaves a running wallet alone when
+the staged plugin has not changed. When the build output differs it stops BTCPay before replacing the
+bind-mounted DLLs and native library (replacing a mapped file under a live process crashes it with SIGBUS),
+then restarts it on the same data volume. A clean slate is `down.sh` then `up.sh`, which gets a fresh
+Postgres and therefore a fresh store.
 
 BTCPay's UI is on <http://127.0.0.1:14142> (loopback only), and `up.sh` prints the throwaway
 administrator's credentials. `FLINT_BTCPAY_E2E_PORT` moves the port.

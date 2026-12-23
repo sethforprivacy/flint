@@ -2621,6 +2621,37 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
     /// returned result as success without checking <see cref="SparkSettingsApplied.WalletRunning"/> will
     /// happily configure a store whose wallet declined to start.
     /// </returns>
+    /// <summary>
+    /// True when every persisted setting that affects the running SDK/lightning client is unchanged, so only
+    /// the sweep block (which the running instance does not own) may differ.
+    /// </summary>
+    private static bool NonSweepSettingsEqual(SparkSettings left, SparkSettings right)
+    {
+        var leftDeposits = left.Deposits ?? new SparkDepositSettings();
+        var rightDeposits = right.Deposits ?? new SparkDepositSettings();
+        var leftStable = left.StableBalance ?? new StableBalanceSettings();
+        var rightStable = right.StableBalance ?? new StableBalanceSettings();
+        var leftExit = left.UnilateralExit ?? new UnilateralExitSettings();
+        var rightExit = right.UnilateralExit ?? new UnilateralExitSettings();
+
+        return string.Equals(left.ProtectedMnemonic, right.ProtectedMnemonic, StringComparison.Ordinal)
+               && left.SeedSource == right.SeedSource
+               && string.Equals(left.PaymentKey, right.PaymentKey, StringComparison.Ordinal)
+               && string.Equals(left.ApiKeyOverride, right.ApiKeyOverride, StringComparison.Ordinal)
+               && leftDeposits.ClaimFeeLeewaySatPerVbyte == rightDeposits.ClaimFeeLeewaySatPerVbyte
+               && leftDeposits.MaxManualClaimFeeSats == rightDeposits.MaxManualClaimFeeSats
+               && leftStable.Enabled == rightStable.Enabled
+               && leftStable.DisclosureAcknowledged == rightStable.DisclosureAcknowledged
+               && string.Equals(leftStable.TokenIdentifier, rightStable.TokenIdentifier, StringComparison.Ordinal)
+               && string.Equals(leftStable.Label, rightStable.Label, StringComparison.Ordinal)
+               && leftStable.Decimals == rightStable.Decimals
+               && leftStable.MaxSlippageBps == rightStable.MaxSlippageBps
+               && leftStable.AutoConvertThresholdSats == rightStable.AutoConvertThresholdSats
+               && leftExit.DisclosureAcknowledged == rightExit.DisclosureAcknowledged
+               && string.Equals(leftExit.EsploraApiUrl, rightExit.EsploraApiUrl, StringComparison.Ordinal)
+               && string.Equals(leftExit.ExitStateBackup, rightExit.ExitStateBackup, StringComparison.Ordinal);
+    }
+
     public async Task<SparkSettingsApplied> Set(string storeId, SparkSettings? settings)
     {
         ArgumentException.ThrowIfNullOrEmpty(storeId);
@@ -2682,7 +2713,21 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
 
             // Cached as a copy, for the same reason Get hands one out: the caller still holds this object, and
             // an edit it makes after this returns must not reach into the cache.
+            var previous = _settings.TryGetValue(storeId, out var existing) ? existing : null;
             _settings[storeId] = settings.Clone();
+
+            // Saving unrelated settings — sweep configuration is the common one — must not tear down and
+            // reconnect a running wallet. Apart from the pointless disconnect, SDK 0.32 on Linux has been
+            // observed to crash (SIGBUS) when reconnecting the same wallet immediately after teardown.
+            // Only an existing running instance and an unchanged connect configuration qualify; anything
+            // else still goes through the full restart path below.
+            if (previous is not null
+                && _instances.ContainsKey(storeId)
+                && NonSweepSettingsEqual(previous, settings))
+            {
+                return SparkSettingsApplied.Running;
+            }
+
             var declined = await StartInstanceAsync(storeId, settings, CancellationToken).ConfigureAwait(false);
             return declined is null
                 ? SparkSettingsApplied.Running

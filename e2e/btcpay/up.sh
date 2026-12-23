@@ -182,6 +182,11 @@ say "SSP has $available_sats sats of Spark liquidity"
 # does exist is the directory scan: PluginManager walks <plugindir>/*/ and loads
 # <identifier>/<identifier>.dll. An unpacked copy of the Release build output under that name is
 # byte-for-byte what PluginPacker would have zipped into a .btcpay, minus the zip.
+compose() {
+  FLINT_BTCPAY_E2E_PORT="$port" FLINT_REGTEST_NETWORK="$network" \
+    docker compose -f "$script_dir/docker-compose.yml" "$@"
+}
+
 if [ "${FLINT_BTCPAY_SKIP_BUILD:-0}" != "1" ]; then
   say "building the plugin (Release, E2E stablecoin simulator)"
   # -m:1 for the reason ci.yml gives: the Razor and BTCPayServer builds race on shared intermediate
@@ -195,10 +200,19 @@ build_output="$repo_root/BTCPayServer.Plugins.Flint/bin/e2e/Release/net10.0"
   || die "no E2E simulator plugin assembly at $build_output. Run without FLINT_BTCPAY_SKIP_BUILD=1
        so this script can build it with -p:FlintRegtestSimulator=true."
 
-say "staging the plugin into $plugin_dir"
-rm -rf "$plugin_dir"
-mkdir -p "$plugin_dir"
-cp -R "$build_output/." "$plugin_dir/"
+if [ -d "$plugin_dir" ] && diff -qr "$build_output" "$plugin_dir" >/dev/null 2>&1; then
+  say "plugin already staged in $plugin_dir"
+else
+  # Never replace the bind-mounted DLLs/native library under a live BTCPay process: they are
+  # memory-mapped, and unlinking them out from under it produces SIGBUS (exit 135) instead of a
+  # clean load of the new plugin. Stop the container first; compose up below restarts it with the
+  # same data volume, store and wallet settings.
+  compose stop flint-e2e-btcpay >/dev/null 2>&1 || true
+  say "staging the plugin into $plugin_dir"
+  rm -rf "$plugin_dir"
+  mkdir -p "$plugin_dir"
+  cp -R "$build_output/." "$plugin_dir/"
+fi
 
 # Breez's SDK is a Rust library behind a C ABI, and the SDK's very first call P/Invokes it. The
 # plugin's load context resolves it out of runtimes/<rid>/native (AssemblyDependencyResolver over the
@@ -215,11 +229,6 @@ done
 # ---------------------------------------------------------------------------------------------
 # 3. Start the containers.
 # ---------------------------------------------------------------------------------------------
-compose() {
-  FLINT_BTCPAY_E2E_PORT="$port" FLINT_REGTEST_NETWORK="$network" \
-    docker compose -f "$script_dir/docker-compose.yml" "$@"
-}
-
 say "starting Postgres, NBXplorer and BTCPay Server on the $network network"
 compose up -d
 
