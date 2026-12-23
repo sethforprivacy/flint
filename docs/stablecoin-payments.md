@@ -58,9 +58,11 @@ another network rather than shown the provider's error.
 - **A quote lasts about two minutes, and its address stops being offered 30 seconds before the provider's expiry.**
   That is a safety target, not a guarantee: it leaves most wallet transfers time to confirm and the provider time
   to create its order before the quote closes, but network congestion and exchange withdrawals can still miss it.
-  The checkout shows a countdown based on the server's remaining seconds (not the payer's clock), keeps the same
-  address on screen while the quote is still offered, and reuses it for the same network and due; once the offered
-  window ends, the old address is hidden, is not reused, and the payer is asked to fetch a fresh quote.
+  The checkout shows a countdown based on the server's remaining seconds, anchored to both monotonic and wall
+  clocks and rechecked when the page becomes visible, so neither a wrong payer clock nor a sleeping phone extends
+  the offered window. It keeps the same address on screen while the quote is still offered, and reuses it for the
+  same network and due; once the offered window ends, the old address is hidden, is not reused, and the payer is
+  asked to fetch a fresh quote.
   **Do not send to an old address once it has been replaced or has expired** — the provider may not pick up a
   deposit sent after its quote closed. A wallet you control is more likely to land inside the window than an
   exchange withdrawal.
@@ -77,8 +79,9 @@ another network rather than shown the provider's error.
   between send and delivery can therefore read as a part-payment.
 - **Greenfield's `destination` is not a payment instruction.** While a quote is offered, the invoice payment-methods
   endpoint's `paymentLink` is the current quote's payment request; once the quote expires or is withdrawn,
-  `paymentLink` is null and `destination`/`additionalData.quote` may still show the last address for history.
-  Integrators must pay only `paymentLink` and must never send to `destination` after `paymentLink` is null.
+  `paymentLink` is an empty string (Greenfield serialises the null link as `""`, not JSON `null`) and
+  `destination`/`additionalData.quote` may still show the last address for history. Integrators must test
+  `paymentLink` for emptiness and pay only a non-empty `paymentLink`; never send to `destination` once it is empty.
 
 BTCPay's **Reporting** page has a **Flint Stablecoin Payments** report on mainnet. It lists every USDC and USDT
 payment with the payer's network and transaction, what reached the wallet, and the invoice-currency value, which

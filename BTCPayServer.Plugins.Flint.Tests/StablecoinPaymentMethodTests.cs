@@ -424,6 +424,9 @@ public class StablecoinPaymentMethodTests
             view, "Already sent it\\? Don't pay again — it can take a few minutes to show here\\.").Count);
         Assert.Contains("id=\"FlintStablecoinCountdown\"", view);
         Assert.Contains("{{ remainingTimeText }}", view);
+        Assert.Contains("quoteDeadlineWall", view);
+        Assert.Contains("document.addEventListener('visibilitychange'", view);
+        Assert.Contains("window.addEventListener('pageshow'", view);
     }
 
     [Fact]
