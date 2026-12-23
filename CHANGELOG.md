@@ -4,6 +4,34 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] — 2026-12-23
+
+Fixes a phone-sleep gap in v1.5.0's stablecoin quote countdown. The v1.5.0 tag and release stay as
+published; production should move to 1.5.1.
+
+Validated before shipping:
+- Local unit suite (2,044 total, 1,895 passed, 149 opt-in skips), including the Node-executed checkout
+  component test with skewed wall clocks and a sleeping-phone case where `performance.now()` freezes
+  while wall time advances. CI's build, store, live integration and funded regtest jobs pass; the
+  local Spark stack remains the known fixture protocol-ceiling advisory.
+- The 1.5.1 build was deployed to the mainnet dev host with balances unchanged, and the served
+  checkout page carries the dual-clock countdown and `visibilitychange`/`pageshow` wake handlers.
+- No server-side crediting or matching logic changed; the v1.5.0 mainnet Lightning and USDT
+  validation still applies.
+
+### Fixed
+
+- **The stablecoin quote countdown no longer pauses with a sleeping phone.** `performance.now()` can
+  stop advancing while a phone sleeps while wall time continues, so the countdown could resume with
+  time left well past the provider's expiry. Quotes now anchor both `performance.now()` and
+  `Date.now()` when they arrive and drive the countdown from whichever clock shows more elapsed time;
+  a wall clock that is simply set wrong cancels out of the difference. The checkout also recomputes
+  and refetches BTCPay's status on `visibilitychange` and `pageshow`, so waking the page hides the
+  expired address and refetches once at the cutoff.
+- **`docs/stablecoin-payments.md` now states that Greenfield returns `paymentLink` as an empty string
+  (`""`), not JSON `null`, for an expired or withdrawn quote.** Integrators must test it for
+  emptiness and pay only a non-empty `paymentLink`, never `destination`.
+
 ## [1.5.0] — 2026-12-23
 
 Breez Spark SDK 0.32.0 and BTCPay Server 2.5.1, strict LUD-06 description-hash invoices for LNURL and
