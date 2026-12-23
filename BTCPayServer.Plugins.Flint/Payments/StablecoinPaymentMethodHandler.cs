@@ -86,6 +86,9 @@ public sealed class StablecoinPaymentMethodHandler : IPaymentMethodHandler
         }
     }
 
+    /// <summary>The current UTC time from the service's clock, for deciding whether a quote is still offered.</summary>
+    internal DateTimeOffset UtcNow() => _service().UtcNow;
+
     public Task BeforeFetchingRates(PaymentMethodContext context)
     {
         context.Prompt.Currency = Asset.Symbol;

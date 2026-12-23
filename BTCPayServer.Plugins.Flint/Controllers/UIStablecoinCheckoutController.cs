@@ -82,7 +82,7 @@ public class UIStablecoinCheckoutController : Controller
             // Built inside the try too: the quote's fields are the provider's, read back through the SDK, and a
             // value nobody foresaw — an expiry at the end of the calendar, say — must answer 503 like any other
             // failure rather than escape to BTCPay's exception handler.
-            return Ok(new { quote = ToResponse(quote) });
+            return Ok(new { quote = ToResponse(quote, _service.UtcNow) });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -102,7 +102,7 @@ public class UIStablecoinCheckoutController : Controller
     }
 
     /// <summary>The quote as the checkout component reads it — the same shape the checkout model carries.</summary>
-    internal static object ToResponse(StablecoinActiveQuote quote) => new
+    internal static object ToResponse(StablecoinActiveQuote quote, DateTimeOffset now) => new
     {
         id = quote.QuoteId,
         // Which coin this quote is for. One component serves both, so an answer that crosses a
@@ -115,7 +115,9 @@ public class UIStablecoinCheckoutController : Controller
         paymentRequest = quote.PaymentRequest,
         contract = quote.ContractAddress,
         fee = quote.Fee.ToString(CultureInfo.InvariantCulture),
-        // Not the provider's expiry, which is the life of its price; see StablecoinPayments.OfferedPastExpiry.
-        offeredUntil = StablecoinPayments.OfferedUntil(quote.ExpiresAt).ToUnixTimeSeconds()
+        // The absolute safe-to-send end for Cake Pay/integrators, plus seconds remaining so the browser can
+        // count down monotonically without trusting the payer's wall clock.
+        offeredUntil = StablecoinPayments.OfferedUntil(quote.ExpiresAt).ToUnixTimeSeconds(),
+        offeredSecondsRemaining = StablecoinPayments.OfferedSecondsRemaining(quote.ExpiresAt, now)
     };
 }

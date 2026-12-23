@@ -337,8 +337,8 @@ public class StablecoinPaymentServiceTests
     public async Task Quotes_no_longer_on_offer_do_not_hold_the_stores_capacity()
     {
         // An anonymous caller used to fill a store's cap with quotes that nobody would pay and switch its USDC and
-        // USDT off for the two days of the match window. Past the hour an address is offered for, a quote is no
-        // longer shown and the SDK polls it only every ten minutes, so it no longer counts.
+        // USDT off for the two days of the match window. Past the offered cutoff, a quote is no longer shown and the
+        // SDK polls it only every ten minutes, so it no longer counts.
         var time = new StubTimeProvider(DateTimeOffset.UtcNow);
         var setup = Create(time: time);
         Invoice(setup);
@@ -356,8 +356,9 @@ public class StablecoinPaymentServiceTests
         var setup = Create(time: time);
         Invoice(setup);
         var now = time.GetUtcNow();
+        // Still inside the safe-to-send window: expiry is two minutes out, so its cutoff is 90 seconds out.
         for (var i = 0; i < StablecoinPayments.MaxOpenQuotesPerStore; i++)
-            await setup.Quotes.AddAsync(OpenQuote($"{i}", now.AddMinutes(-5), now.AddMinutes(-3)), Ct);
+            await setup.Quotes.AddAsync(OpenQuote($"{i}", now.AddMinutes(-5), now.AddMinutes(2)), Ct);
 
         var result = await setup.Service.QuoteAsync("invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "base", Ct);
 
@@ -383,7 +384,7 @@ public class StablecoinPaymentServiceTests
     public async Task A_quote_from_the_wallet_a_store_replaced_is_not_handed_out_again()
     {
         // After the recovery phrase is replaced, the old quote's address still pays the old wallet. Reused, checkout
-        // kept offering it for the hour it is offered.
+        // kept offering it for the time it is offered.
         var sdk = new FakeSparkSdkClient();
         var runtime = new FakeSparkStoreRuntime();
         runtime.Clients[StoreId] = sdk;
@@ -552,25 +553,107 @@ public class StablecoinPaymentServiceTests
     }
 
     [Fact]
-    public async Task A_quote_past_the_providers_expiry_is_still_offered_and_reused_for_an_hour()
+    public async Task A_quote_is_reused_until_shortly_before_the_provider_expiry_then_replaced()
     {
-        // The provider's expiry is the life of its price, two minutes on mainnet, not of its address: it reprices a
-        // late deposit, and the SDK watches an unpaid quote for a day. Re-quoting every two minutes would move the
-        // address under a payer who had already copied it.
-        var time = new StubTimeProvider(DateTimeOffset.UtcNow);
+        // A provider quote lives about two minutes. The address stops being offered a safety margin before that,
+        // so a transfer sent in time can confirm before the provider's order window closes. Inside the window a
+        // repeated quote request reuses the same address; at the cutoff it gets a fresh one.
+        var now = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        var time = new StubTimeProvider(now);
         var setup = Create(time: time);
+        setup.Sdk.ReceiveQuoteExpiresAt = now + TimeSpan.FromMinutes(2);
         Invoice(setup);
-        var first = await QuoteOk(setup, "base");
 
-        time.Advance(TimeSpan.FromMinutes(30));
+        var first = await QuoteOk(setup, "base");
+        var record = Assert.Single(setup.Quotes.Quotes);
+        Assert.Equal(now + TimeSpan.FromMinutes(2) - StablecoinPayments.OfferSafetyMargin,
+            StablecoinPayments.OfferedUntil(record.ExpiresAt));
+
+        time.Advance(TimeSpan.FromSeconds(60));
         var again = await QuoteOk(setup, "base");
         Assert.Equal(first.QuoteId, again.QuoteId);
         Assert.Single(setup.Sdk.CrossChainReceiveCalls);
 
-        time.Advance(StablecoinPayments.OfferedPastExpiry);
+        // At the offered cutoff itself the old quote is no longer reusable: a fresh quote is minted (its provider
+        // expiry is relative to the time it is asked for, as the real SDK's is).
+        time.Advance(TimeSpan.FromSeconds(30));
+        setup.Sdk.ReceiveQuoteExpiresAt = time.GetUtcNow() + TimeSpan.FromMinutes(2);
         var fresh = await QuoteOk(setup, "base");
         Assert.NotEqual(first.QuoteId, fresh.QuoteId);
         Assert.Equal(2, setup.Sdk.CrossChainReceiveCalls.Count);
+    }
+
+    [Fact]
+    public async Task Repeated_page_loads_within_the_offered_window_do_not_exhaust_the_invoice_quote_cap()
+    {
+        // With the shorter offered window, a quote requested on every page load or status request would have
+        // drained the old ten-quote cap in minutes. Reuse keeps the same address until its cutoff, so every load
+        // in the window costs one provider call in total.
+        var now = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        var time = new StubTimeProvider(now);
+        var setup = Create(time: time);
+        setup.Sdk.ReceiveQuoteExpiresAt = now + TimeSpan.FromMinutes(2);
+        Invoice(setup);
+
+        var first = await QuoteOk(setup, "base");
+        for (var i = 0; i < StablecoinPayments.MaxQuotesPerInvoice + 5; i++)
+        {
+            time.Advance(TimeSpan.FromSeconds(1));
+            var again = await QuoteOk(setup, "base");
+            Assert.Equal(first.QuoteId, again.QuoteId);
+        }
+
+        Assert.Single(setup.Sdk.CrossChainReceiveCalls);
+        Assert.Single(setup.Quotes.Quotes);
+    }
+
+    [Fact]
+    public async Task A_provider_quote_already_inside_the_safety_margin_is_refused_rather_than_shown()
+    {
+        // A provider answer whose remaining life is shorter than the safety margin has no safe offered window at
+        // all. Showing it would hand the payer an address that is already past the cutoff; refuse and let them retry.
+        var now = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        var time = new StubTimeProvider(now);
+        var setup = Create(time: time);
+        setup.Sdk.ReceiveQuoteExpiresAt = now + TimeSpan.FromSeconds(10);
+        Invoice(setup);
+
+        var result = await setup.Service.QuoteAsync("invoice-1", StablecoinPayments.Usdc.PaymentMethodId, "base", Ct);
+
+        Assert.Null(result.Quote);
+        Assert.Contains("too little time left", result.Error);
+        Assert.Empty(setup.Quotes.Quotes);
+        Assert.Single(setup.Sdk.CrossChainReceiveCalls);
+    }
+
+    [Fact]
+    public async Task A_late_delivery_for_an_old_quote_still_credits_its_invoice_once_after_it_is_replaced()
+    {
+        // The offered cutoff only stops showing an address; the quote remains a matching candidate for the full
+        // match window. A provider that does deliver a late payment for an old quote must still credit that
+        // invoice exactly once, not the fresh quote's invoice and not nothing.
+        var now = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        var time = new StubTimeProvider(now);
+        var setup = Create(time: time);
+        setup.Sdk.ReceiveQuoteExpiresAt = now + TimeSpan.FromMinutes(2);
+        var invoice = Invoice(setup);
+        var old = await QuoteOk(setup, "base");
+
+        time.Advance(TimeSpan.FromSeconds(95));
+        setup.Sdk.ReceiveQuoteExpiresAt = time.GetUtcNow() + TimeSpan.FromMinutes(2);
+        var fresh = await QuoteOk(setup, "base");
+        Assert.NotEqual(old.QuoteId, fresh.QuoteId);
+
+        var arrival = FakeSparkSdkClient.CrossChainReceivePayment(
+            SdkQuoteFor(setup, old), "spark-old", paid: 10_080_000, at: time.GetUtcNow());
+
+        Assert.Equal(StablecoinReceiveOutcome.Credited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+        Assert.Equal(StablecoinReceiveOutcome.AlreadyCredited, await setup.Service.TryCreditAsync(StoreId, arrival, Ct));
+
+        var payment = Assert.Single(invoice.Payments);
+        Assert.Equal(old.QuoteId, payment.Details.QuoteId);
+        Assert.Equal("spark-old", payment.Details.SdkPaymentId);
+        Assert.Null(setup.Quotes.Quotes.Single(q => q.Id == fresh.QuoteId).SdkPaymentId);
     }
 
     [Fact]

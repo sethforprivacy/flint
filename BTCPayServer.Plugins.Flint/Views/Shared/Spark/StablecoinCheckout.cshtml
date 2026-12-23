@@ -102,7 +102,20 @@
 
             <div v-else-if="error && !picking" class="alert alert-danger" role="alert" id="FlintStablecoinError">{{ error }}</div>
 
+            @* The offered window has ended (or the server withdrew the quote for the same reason). Never keep
+               showing the old address: a payer who sends to it now is past the provider's quote and may lose the
+               payment. Hide it and send them for a fresh quote instead. *@
+            <div v-else-if="expired && !picking" class="alert alert-warning" role="alert" id="FlintStablecoinExpired">
+                <strong>Already sent it? Don't pay again — it can take a few minutes to show here.</strong>
+                If you haven't sent yet, this {{ asset }} address has expired. <strong>Do not send anything to it.</strong>
+                <button type="button" class="btn btn-link p-0 align-baseline" id="FlintStablecoinFreshQuote" v-on:click="requestQuote">Get a fresh quote</button>
+                before you send — exchange withdrawals can take longer than a quote lasts.
+            </div>
+
             <template v-else-if="quote && !picking">
+                <p class="text-secondary small mb-2" id="FlintStablecoinCountdown">
+                    This quote is offered for <strong>{{ remainingTimeText }}</strong> more. Send while this countdown is running.
+                </p>
                 @* The QR code is the payment request — EIP-681 on an EVM chain, so a wallet that reads it (Cake, MetaMask,
                    Trust and most others) fills in the token, the amount and the address; the bare address on Solana and
                    Tron. The clipboard is always the bare deposit address, never the URI: the URI's first address is the
@@ -139,8 +152,9 @@
                     </div>
                 </div>
                 <p class="text-secondary small mt-3 mb-2" id="FlintStablecoinInstructions">
-                    Send exactly this amount of {{ asset }} on {{ quote.chainName }}, in one transaction. Any other
-                    token or network sent here is lost.
+                    Send exactly this amount of {{ asset }} on {{ quote.chainName }}, in one transaction, while this
+                    quote is offered. Any other token or network sent here is lost. Exchange withdrawals can take
+                    longer than a quote lasts; if this address expires or is replaced, do not send to the old one.
                 </p>
                 <details v-if="quote.contract" class="text-secondary small mb-2" id="FlintStablecoinMore">
                     <summary>More details</summary>
@@ -150,11 +164,6 @@
                     </p>
                     <p class="font-monospace text-break mb-0" id="FlintStablecoinContract">{{ quote.contract }}</p>
                 </details>
-                <p v-if="expired" class="text-warning small mb-2" id="FlintStablecoinExpired">
-                    This address is no longer offered.
-                    <button type="button" class="btn btn-link btn-sm p-0 align-baseline" v-on:click="requestQuote">Get a fresh one</button>
-                    before you send.
-                </p>
                 <p class="text-secondary small mb-0">
                     It can take a few minutes after you send for the payment to show here.
                 </p>
@@ -170,6 +179,12 @@
                     The {{ asset }} address shown before is no longer offered. <strong>Do not send anything to it.</strong>
                     <button type="button" class="btn btn-link p-0 align-baseline" id="FlintStablecoinRequote" v-on:click="requestQuote">Get a new address</button>
                 </template>
+                <template v-else-if="data.withdrawn.reason === 'expired'">
+                    <strong>Already sent it? Don't pay again — it can take a few minutes to show here.</strong>
+                    If you haven't sent yet, this {{ asset }} address has expired. <strong>Do not send anything to it.</strong>
+                    <button type="button" class="btn btn-link p-0 align-baseline" id="FlintStablecoinRequote" v-on:click="requestQuote">Get a fresh quote</button>
+                    before you send — exchange withdrawals can take longer than a quote lasts.
+                </template>
                 <template v-else>
                     Part of this invoice has been paid since its {{ asset }} address was shown, so that address is no longer
                     offered. <strong>Do not send anything more to it.</strong>
@@ -183,6 +198,11 @@
         (function () {
             const networkIcons = @Safe.Json(networkIcons);
             const tokenIcons = @Safe.Json(tokenIcons);
+            // Monotonic time for the quote countdown: the payer's wall clock may be minutes fast or slow, so the
+            // server's seconds remaining are anchored to performance.now() rather than compared with Date.now().
+            const monotonicNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                ? performance.now()
+                : Date.now();
 
             Vue.component(@Safe.Json(StablecoinCheckoutModelExtension.CheckoutBodyComponentName), {
                 props: ['model', 'nfcSupported', 'nfcScanning', 'nfcErrorMessage', 'nfcWarningMessage'],
@@ -205,7 +225,13 @@
                         // number is no longer current was asked under a different coin or a different network
                         // state, and lands nowhere.
                         requestSeq: 0,
-                        now: Math.floor(Date.now() / 1000),
+                        // Monotonic deadline for the quote on show: performance.now() + offeredSecondsRemaining.
+                        // The absolute offeredUntil stays in the model for Cake Pay/integrators.
+                        monotonicNow: monotonicNow(),
+                        quoteDeadline: null,
+                        deadlineQuoteId: null,
+                        // Quote whose cutoff already triggered a status refetch; one refetch per quote, not per tick.
+                        refreshedQuoteId: null,
                         timer: null
                     };
                 },
@@ -258,8 +284,23 @@
                     withdrawn () {
                         return !this.quote && !!this.data.withdrawn && this.data.withdrawn.chain === this.chain;
                     },
+                    remainingSeconds () {
+                        const quote = this.quote;
+                        if (!quote)
+                            return 0;
+                        if (this.deadlineQuoteId !== quote.id || this.quoteDeadline === null) {
+                            // Before the quote watcher adopts a newly rendered quote, use the server's seconds rather
+                            // than treating a missing deadline as an expired one.
+                            return Math.max(0, Number(quote.offeredSecondsRemaining) || 0);
+                        }
+                        return Math.max(0, Math.ceil((this.quoteDeadline - this.monotonicNow) / 1000));
+                    },
+                    remainingTimeText () {
+                        const seconds = this.remainingSeconds;
+                        return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+                    },
                     expired () {
-                        return !!this.quote && this.quote.offeredUntil < this.now;
+                        return !!this.quote && this.remainingSeconds <= 0;
                     },
                     isWalletLink () {
                         // Starts-with, not contains: the only URI meant here is EIP-681, and a provider answer
@@ -268,6 +309,13 @@
                     }
                 },
                 watch: {
+                    quote (quote) {
+                        this.adoptQuote(quote);
+                    },
+                    expired (isExpired) {
+                        if (isExpired)
+                            this.refreshStatusAtCutoff();
+                    },
                     // One component serves USDC and USDT, so switching between them must not carry a network or a
                     // quote across — including one still in flight: its answer was asked under the other coin's
                     // model, and stamping it with this coin's basis is how a USDC address came to be shown under
@@ -293,6 +341,9 @@
                             this.localQuote = null;
                     }
                 },
+                created () {
+                    this.adoptQuote(this.quote);
+                },
                 mounted () {
                     if (this.data.quote) {
                         this.chain = this.data.quote.chain;
@@ -302,13 +353,48 @@
                         // Nothing to choose, so there is nothing to wait for either.
                         this.pick(this.networks[0].chain);
                     }
-                    this.timer = setInterval(() => { this.now = Math.floor(Date.now() / 1000); }, 5000);
+                    // Monotonic ticks so an address is hidden promptly at its cutoff even if the payer's wall clock
+                    // is wrong or the core checkout is sitting on its websocket and not refetching status.
+                    this.timer = setInterval(() => {
+                        this.monotonicNow = monotonicNow();
+                        if (this.expired)
+                            this.refreshStatusAtCutoff();
+                    }, 250);
                 },
                 beforeDestroy () {
                     if (this.timer)
                         clearInterval(this.timer);
                 },
                 methods: {
+                    adoptQuote (quote) {
+                        if (!quote) {
+                            this.quoteDeadline = null;
+                            this.deadlineQuoteId = null;
+                            return;
+                        }
+                        const seconds = typeof quote.offeredSecondsRemaining === 'number'
+                            ? Math.max(0, quote.offeredSecondsRemaining)
+                            : Math.max(0, (Number(quote.offeredUntil) || 0) - Math.floor(Date.now() / 1000));
+                        this.deadlineQuoteId = quote.id;
+                        this.quoteDeadline = monotonicNow() + seconds * 1000;
+                    },
+                    refreshStatusAtCutoff () {
+                        const quote = this.quote;
+                        if (!quote || this.refreshedQuoteId === quote.id)
+                            return;
+                        this.refreshedQuoteId = quote.id;
+                        // Ask BTCPay for the checkout model at the cutoff: core's websocket sends no event when a
+                        // quote expires, and its poll is paused while the socket is open.
+                        if (this.$root && typeof this.$root.fetchData === 'function') {
+                            try {
+                                const pending = this.$root.fetchData();
+                                if (pending && typeof pending.catch === 'function')
+                                    pending.catch(() => {});
+                            } catch (e) {
+                                // The countdown already hid the address; a failed refetch must not break the page.
+                            }
+                        }
+                    },
                     iconFor (chain) {
                         return chain ? networkIcons[String(chain).toLowerCase()] || null : null;
                     },
@@ -340,6 +426,7 @@
                             if (response.ok && body.quote) {
                                 this.localBasis = this.modelQuoteId;
                                 this.localQuote = body.quote;
+                                this.adoptQuote(body.quote);
                             } else {
                                 this.localQuote = null;
                                 this.error = body.error || 'This network cannot take the payment right now. Try another.';

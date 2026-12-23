@@ -4,6 +4,44 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+USDC and USDT deposit addresses now stop being offered 30 seconds before the provider's quote expires,
+instead of staying on offer for an hour past it.
+
+### Fixed
+
+- **USDC and USDT addresses are no longer offered after the provider's quote closes.** The provider's
+  quote lasts about two minutes, and a deposit sent after it may never get an order at all — the
+  production incident that left a late Ethereum USDC deposit at the deposit address. The checkout now
+  targets stopping an address `OfferSafetyMargin` (30 seconds) before the provider's expiry, hides the
+  old address rather than keeping it on screen, and asks the payer for a fresh quote. That margin is a
+  target, not a guarantee: congestion and exchange withdrawals can still miss it. Quote reuse, the
+  store's open-quote cap and the Greenfield payment link all use the same cutoff; a fresh quote inside
+  the offered window is still reused, and the per-invoice quote cap is raised from 10 to 20 so routine
+  page loads do not burn through it (it is still finite). The 48-hour match window and late crediting
+  are unchanged: a deposit the provider does deliver late still credits its invoice once.
+- **A payer who already sent is told not to pay again.** When a quote expires while a sent payment is
+  still in flight, both the local-expiry and server-withdrawn messages lead with “Already sent it?
+  Don't pay again — it can take a few minutes to show here,” and offer a fresh quote only to someone who
+  has not sent.
+- **The quote countdown no longer trusts the payer's wall clock.** The server sends the seconds
+  remaining alongside `offeredUntil`; the checkout counts down from `performance.now()` and refetches
+  BTCPay's status once at the cutoff, because the core websocket does not send an event for a quote
+  expiring. A slow or fast browser clock can no longer keep an expired address on screen or hide a live
+  one, and the absolute `offeredUntil` stays for Cake Pay/integrators. The visibility timer ticks every
+  250ms.
+- **Checkout text warns that a fresh quote replaces the old address and that exchange withdrawals can
+  miss the window.** The old address is never shown once expired or withdrawn.
+
+### Changed
+
+- **USDC/USDT quote lifetime constants reworked for the short window.** `StablecoinPayments.OfferedPastExpiry`
+  (one hour past expiry) is replaced by `OfferSafetyMargin` (30 seconds before expiry), quote reuse
+  keeps a 15-second margin before the cutoff instead of two minutes, and `MaxQuotesPerInvoice` increases
+  from 10 to 20. `docs/stablecoin-payments.md` and `docs/limitations.md` now describe the offered
+  window, the warning around old addresses, and the unchanged late-crediting behavior.
+
 ## [1.4.1] — 2026-12-01
 
 A hardening release from an external deep review of the plugin's whole surface. Every headline claim was

@@ -1037,12 +1037,11 @@ public class SparkLightningClient : IExtendedLightningClient, IDisposable
     /// </summary>
     /// <remarks>
     /// <para>
-    /// BTCPay computes <see cref="CreateInvoiceParams.DescriptionHash"/> for the description it was given
-    /// (and BTCPay 2.5 made that property read-only derived state); older supported BTCPay versions leave
-    /// it null on the ordinary constructor even with <c>DescriptionHashOnly</c> set, so a null is hashed
-    /// from the untruncated description here. Hashing the full text matters: LUD-06's verifier hashes the
-    /// LNURL metadata as published, not a truncated copy, and the 639-byte <c>d</c>-tag limit does not
-    /// apply to the <c>h</c> tag.
+    /// BTCPay derives <see cref="CreateInvoiceParams.DescriptionHash"/> from the description for
+    /// <c>DescriptionHashOnly</c> on the supported range (2.4.1 already does; 2.5.1 exposes it as read-only
+    /// derived state). If a build ever leaves it null, this falls back to hashing the untruncated description
+    /// itself. Hashing the full text matters: LUD-06's verifier hashes the LNURL metadata as published, not a
+    /// truncated copy, and the 639-byte <c>d</c>-tag limit does not apply to the <c>h</c> tag.
     /// </para>
     /// </remarks>
     internal static string? BuildDescriptionHash(CreateInvoiceParams request)

@@ -57,6 +57,7 @@ public static class SparkErrors
             // than v1, and the reason is the whole message: which bound an amount missed, or that a route is down.
             SdkException.CrossChainAmountOutOfRange outOfRange => Strip(outOfRange.reason),
             SdkException.CrossChainRouteUnavailable unavailable => Strip(unavailable.reason),
+            SdkException.ConversionAmountOutOfRange conversion => Strip(conversion.reason),
             SdkException.DepositClaimInProgress =>
                 "A claim for this deposit is already in progress. Nothing more is needed; check the balance shortly.",
             SdkException.InsufficientCpfpFunds shortfall => DescribeCpfpShortfall(ToSats(shortfall.requiredSats)),

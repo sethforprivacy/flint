@@ -79,10 +79,15 @@ public sealed class StablecoinPaymentService
     internal const decimal MaxFeeShareOfDue = 0.5m;
 
     /// <summary>
-    /// A quote is reused only while at least this long remains of the time it is offered for
+    /// A quote is reused only while at least this long remains before its offered cutoff
     /// (<see cref="StablecoinPayments.OfferedUntil"/>).
     /// </summary>
-    internal static readonly TimeSpan ReuseMargin = TimeSpan.FromMinutes(2);
+    /// <remarks>
+    /// The old two-minute margin equalled the whole provider quote life, so with a cutoff before expiry it would
+    /// have made every page load or retry mint a new provider row. Fifteen seconds keeps a quote from being handed
+    /// out moments before it stops being offered without consuming the short offered window.
+    /// </remarks>
+    internal static readonly TimeSpan ReuseMargin = TimeSpan.FromSeconds(15);
 
     /// <summary>How far before the oldest open quote the reconciliation scan starts, for clock skew.</summary>
     private static readonly TimeSpan ScanSlack = TimeSpan.FromMinutes(10);
@@ -167,6 +172,9 @@ public sealed class StablecoinPaymentService
     /// cross-chain configuration on any other network and there is no test deployment of the provider.
     /// </summary>
     public bool Available { get; }
+
+    /// <summary>The current UTC time from the injected provider, for the checkout's quote-current check.</summary>
+    internal DateTimeOffset UtcNow => _time.GetUtcNow();
 
     #region The store's switch
 
@@ -495,26 +503,35 @@ public sealed class StablecoinPaymentService
                 raced = Reusable(current, invoice, asset, network, sdk, now);
                 if (raced is null)
                 {
-                    var fresh = await _quotes
-                        .ListOpenAsync(invoice.StoreId, now - StablecoinPayments.MatchWindow, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (current.Count >= StablecoinPayments.MaxQuotesPerInvoice)
+                    if (!StablecoinPayments.IsOffered(quote.ExpiresAt, now))
                     {
-                        refused = TooManyForInvoice();
+                        refused = StablecoinQuoteResult.Refused(
+                            $"{asset.Symbol} on {network.Name} returned a quote with too little time left to "
+                            + "pay it safely. Try again, or choose another network.");
                     }
-                    else if (StoreBusy(invoice, asset, fresh, now) is { } stillBusy)
+                    else
                     {
-                        refused = stillBusy;
-                    }
-                    else if (!StablecoinQuoteMatcher.FingerprintTaken(
-                                 fresh, route, quote.ExpectedReceivedAmount, quote.ServiceFeeAmount))
-                    {
-                        recorded = NewRecord(invoice, asset, route, quote, ask, fee, now);
-                        // Recorded before anyone is shown the address: the row is the only thing that will
-                        // attribute a payment to it, so an address shown without one is money that arrives
-                        // unattributable.
-                        await _quotes.AddAsync(recorded, cancellationToken).ConfigureAwait(false);
-                        RecordMinted(sdk, recorded.Id);
+                        var fresh = await _quotes
+                            .ListOpenAsync(invoice.StoreId, now - StablecoinPayments.MatchWindow, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (current.Count >= StablecoinPayments.MaxQuotesPerInvoice)
+                        {
+                            refused = TooManyForInvoice();
+                        }
+                        else if (StoreBusy(invoice, asset, fresh, now) is { } stillBusy)
+                        {
+                            refused = stillBusy;
+                        }
+                        else if (!StablecoinQuoteMatcher.FingerprintTaken(
+                                     fresh, route, quote.ExpectedReceivedAmount, quote.ServiceFeeAmount))
+                        {
+                            recorded = NewRecord(invoice, asset, route, quote, ask, fee, now);
+                            // Recorded before anyone is shown the address: the row is the only thing that will
+                            // attribute a payment to it, so an address shown without one is money that arrives
+                            // unattributable.
+                            await _quotes.AddAsync(recorded, cancellationToken).ConfigureAwait(false);
+                            RecordMinted(sdk, recorded.Id);
+                        }
                     }
                 }
             }
@@ -580,7 +597,7 @@ public sealed class StablecoinPaymentService
     /// <remarks>
     /// <b>Only a quote the running wallet made.</b> A quote's address pays whichever wallet quoted it, and after a
     /// store's recovery phrase is replaced that is the old one: reused, the checkout kept handing payers an address
-    /// into a wallet the store had moved away from, for the hour it is offered. The table records no wallet, so the
+    /// into a wallet the store had moved away from, for the time it is offered. The table records no wallet, so the
     /// running wallet's own quotes are tracked here, by the SDK handle that minted them. After a restart nothing is
     /// known to be the running wallet's, and the next request for each network mints once — a provider row, against
     /// sending a payer to a wallet that may no longer be the store's.
@@ -603,8 +620,8 @@ public sealed class StablecoinPaymentService
 
     private static StablecoinQuoteResult TooManyForInvoice() =>
         StablecoinQuoteResult.Refused(
-            "This invoice has already asked for as many quotes as it may. Use an address it has already "
-            + "shown, or pay another way.");
+            "This invoice has already asked for as many quotes as it may. Pay another way or start a "
+            + "new invoice.");
 
     /// <summary>
     /// A refusal when the store already holds <see cref="StablecoinPayments.MaxOpenQuotesPerStore"/> quotes still on
@@ -625,7 +642,7 @@ public sealed class StablecoinPaymentService
         IReadOnlyList<StablecoinQuote> open,
         DateTimeOffset now)
     {
-        var offered = open.Count(q => StablecoinPayments.OfferedUntil(q.ExpiresAt) > now);
+        var offered = open.Count(q => StablecoinPayments.IsOffered(q.ExpiresAt, now));
         if (offered < StablecoinPayments.MaxOpenQuotesPerStore)
             return null;
 
