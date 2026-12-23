@@ -115,9 +115,45 @@ env:
   PROJECT_PATH: BTCPayServer.Plugins.Flint/BTCPayServer.Plugins.Flint.csproj
 
 jobs:
+  # Every release tag must be an annotated tag with a signature GitHub verifies. The maintainer account
+  # has vigilant mode enabled, so unsigned tags are surfaced as unverified; this job makes the packaging
+  # path refuse them before spending the local-regtest gate's time.
+  verify-tag:
+    name: Verify release tag signature
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require a signed, GitHub-verified annotated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          obj_type="$(gh api "$ref" --jq .object.type)"
+          obj_sha="$(gh api "$ref" --jq .object.sha)"
+          if [ "$obj_type" != "tag" ]; then
+            echo "error: release tag $TAG is a lightweight tag; tags must be signed annotated tags." >&2
+            echo "Create future release tags with: git tag -s $TAG -m \"Flint ${TAG#v}\"" >&2
+            exit 1
+          fi
+          tag_url="repos/$GITHUB_REPOSITORY/git/tags/$obj_sha"
+          verified="$(gh api "$tag_url" --jq '.verification.verified // false')"
+          if [ "$verified" != "true" ]; then
+            reason="$(gh api "$tag_url" --jq '.verification.reason // "unknown"')"
+            echo "error: release tag $TAG is not signed (GitHub verification: $reason)." >&2
+            echo "Create future release tags with: git tag -s $TAG -m \"Flint ${TAG#v}\"" >&2
+            echo "and verify locally with: git tag -v $TAG" >&2
+            exit 1
+          fi
+          echo "Release tag $TAG is annotated, signed, and verified by GitHub."
+
   # The release gate. See the note at the top of this file for the scoping argument.
   local-regtest:
     name: Local regtest gate
+    needs: verify-tag
     # Tags only. A `refs/tags/v*` push is the release path; a workflow_dispatch is an inspection build.
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/local-regtest.yml
@@ -135,14 +171,17 @@ jobs:
   package:
     name: Build & package plugin
     runs-on: ubuntu-latest
-    needs: [local-regtest]
-    # `always()` is what lets the gate be tag-scoped: without it a skipped `local-regtest` (every
-    # workflow_dispatch) would skip `package` too, since a skipped need is not a satisfied one. The
-    # explicit result check is the actual gate — 'failure' and 'cancelled' both stop the release, and
+    needs: [verify-tag, local-regtest]
+    # `always()` is what lets the gates be tag-scoped: without it a skipped `verify-tag`/`local-regtest`
+    # (every workflow_dispatch) would skip `package` too, since a skipped need is not a satisfied one. The
+    # explicit result checks are the actual gate — 'failure' and 'cancelled' both stop the release, and
     # listing the two acceptable results rather than negating the unacceptable ones means a result GitHub
-    # adds later fails closed. It is currently never 'failure': see the note at the top of this file for
-    # why the called job is advisory until the fixture's operators catch up.
-    if: always() && (needs.local-regtest.result == 'success' || needs.local-regtest.result == 'skipped')
+    # adds later fails closed. The signature gate is blocking on tags; local-regtest is currently never
+    # 'failure' on a tag because the called job is advisory until the fixture's operators catch up.
+    if: >
+      always()
+      && (needs.verify-tag.result == 'success' || needs.verify-tag.result == 'skipped')
+      && (needs.local-regtest.result == 'success' || needs.local-regtest.result == 'skipped')
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

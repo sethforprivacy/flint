@@ -90,6 +90,20 @@
   and `SHA256SUMS`) as a workflow artifact, and attaches it to the corresponding GitHub Release when
   triggered by a tag. On a tag it also refuses to build if the tag disagrees with the version in the
   csproj, so a `v0.2.0` tag on a 0.1.0 tree fails rather than producing a mislabelled release.
+  - **Release tags must be signed.** The maintainer account has GitHub vigilant mode enabled, so an unsigned
+    tag is flagged as unverified. Create tags as annotated, GPG-signed tags with the registered key:
+
+    ```bash
+    git config --global tag.gpgSign true   # once per machine; or pass -s explicitly
+    git tag -s vX.Y.Z -m "Flint X.Y.Z"
+    git tag -v vX.Y.Z                       # verify locally before pushing
+    git push origin vX.Y.Z
+    ```
+
+    `package.yml`'s `verify-tag` job refuses a `v*` tag that is lightweight or whose GitHub tag-object
+    verification is not `verified: true`, before the local-regtest gate runs. After a push, confirm with
+    `gh api repos/sethforprivacy/flint/git/tags/$(git rev-parse vX.Y.Z) --jq .verification`. The two tags
+    cut before this guard (`v1.5.0`, `v1.5.1`) are unsigned and stay as published; don't rewrite them.
   - **A `v*` tag runs the local Spark stack first.** A `local-regtest` job calls
     `local-regtest.yml` (taking `blocking`'s default of `true`) and `package` `needs` it, so no tag can
     produce a signed release over a plugin that cannot settle a payment or that BTCPay cannot load. The
