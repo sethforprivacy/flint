@@ -50,11 +50,10 @@ The `btcpayserver` submodule is pinned to a specific stable BTCPay Server releas
 and `Constants.BuiltAgainstBTCPayServerVersion` must always agree.
 
 `Constants.MinBTCPayServerVersion` is a **separate** number — the declared support floor, and what BTCPay
-checks before loading the plugin. It is currently `2.4.1`, the same as the pin. That the two happen to be
-equal today is the safe state, not a redundancy: they stay separate constants so a submodule bump can move
-the built-against version without silently moving the floor. Raising the floor is a support decision — it
-drops every host below the new value — so the update automation bumps the submodule and the built-against
-constant and leaves the floor alone.
+checks before loading the plugin. It is currently `2.4.1`, while the pin is `2.5.1`. They stay separate
+constants so a submodule bump can move the built-against version without silently moving the floor.
+Raising the floor is a support decision — it drops every host below the new value — so the update automation
+bumps the submodule and the built-against constant and leaves the floor alone.
 
 **Lowering the floor is the dangerous direction, and a clean build plus a green suite is not evidence for
 it.** The floor was once set to `2.4.0` on exactly that evidence, and the plugin broke on every 2.4.0 host:
