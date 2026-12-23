@@ -6,7 +6,7 @@ diff --git a/docker-compose.yml b/docker-compose.yml
    profiles:
      - spark
 -  image: cashu-spark-operator:83cca565c3cce1a4692cedef601fef553ed0249b
-+  image: cashu-spark-operator-sdk032:1d03bb05a75d1ddaeba9e76db96facd7b96f8e18
++  image: cashu-spark-operator-sdk032:0c64a0287c68fa8e6dc68791a25dc47f922e2e07
    build:
      context: ./spark/operator-build
      dockerfile: Dockerfile
@@ -18,7 +18,7 @@ diff --git a/spark/operator-build/Dockerfile b/spark/operator-build/Dockerfile
  
  FROM alpine:3.20 AS spark-source
 -ADD https://github.com/benthecarman/spark/archive/83cca565c3cce1a4692cedef601fef553ed0249b.tar.gz /tmp/spark.tar.gz
-+ADD https://github.com/sethforprivacy/spark/archive/1d03bb05a75d1ddaeba9e76db96facd7b96f8e18.tar.gz /tmp/spark.tar.gz
++ADD https://github.com/sethforprivacy/spark/archive/0c64a0287c68fa8e6dc68791a25dc47f922e2e07.tar.gz /tmp/spark.tar.gz
  RUN mkdir /src \
   && tar -xzf /tmp/spark.tar.gz --strip-components=1 -C /src
  
