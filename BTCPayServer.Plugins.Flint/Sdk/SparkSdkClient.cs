@@ -6,6 +6,9 @@ using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Breez.Sdk.Spark;
+#if FLINT_REGTEST_SIMULATOR
+using BTCPayServer.Plugins.Flint.E2E;
+#endif
 using Microsoft.Extensions.Logging;
 // BTCPayServer has its own PaymentRequest type (the payment-requests feature) and this file lives under
 // the BTCPayServer.* root namespace, so the SDK's must be aliased.
@@ -28,19 +31,29 @@ public sealed class SparkSdkClient : ISparkSdkClient
     private readonly string _storeId;
     private string? _eventListenerId;
     private bool _disposed;
+#if FLINT_REGTEST_SIMULATOR
+    private readonly StablecoinSimulator _stablecoinSimulator;
+#endif
 
     internal SparkSdkClient(
         string storeId,
         BreezSdk sdk,
         string? eventListenerId,
         IBolt11Parser bolt11Parser,
-        ILogger logger)
+        ILogger logger
+#if FLINT_REGTEST_SIMULATOR
+        , StablecoinSimulator stablecoinSimulator
+#endif
+    )
     {
         _storeId = storeId;
         _sdk = sdk;
         _eventListenerId = eventListenerId;
         _bolt11Parser = bolt11Parser;
         _logger = logger;
+#if FLINT_REGTEST_SIMULATOR
+        _stablecoinSimulator = stablecoinSimulator;
+#endif
     }
 
     public async Task<SparkNodeInfo> GetInfoAsync(bool ensureSynced, CancellationToken cancellationToken = default)
@@ -912,6 +925,9 @@ public sealed class SparkSdkClient : ISparkSdkClient
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+#if FLINT_REGTEST_SIMULATOR
+        return _stablecoinSimulator.Routes;
+#else
 
         // contractAddress: null lists every source; the caller filters by asset. The SDK already leaves out routes
         // this wallet could not complete (#1141) and ones the provider only takes with a refund address (TON),
@@ -922,6 +938,7 @@ public sealed class SparkSdkClient : ISparkSdkClient
             .ConfigureAwait(false);
 
         return routes is null ? [] : routes.Select(MapReceiveRoute).ToList();
+#endif
     }
 
     public async Task<SparkCrossChainReceiveQuote> ReceiveCrossChainAsync(
@@ -934,6 +951,9 @@ public sealed class SparkSdkClient : ISparkSdkClient
         ArgumentNullException.ThrowIfNull(route);
         if (amount <= BigInteger.Zero)
             throw new ArgumentOutOfRangeException(nameof(amount), amount, "A cross-chain receive needs an amount.");
+#if FLINT_REGTEST_SIMULATOR
+        return _stablecoinSimulator.Quote(route, amount, maxSlippageBps);
+#else
 
         if (route.Handle is not CrossChainRoutePair pair)
         {
@@ -986,6 +1006,7 @@ public sealed class SparkSdkClient : ISparkSdkClient
             string.IsNullOrWhiteSpace(info.serviceFeeAsset) ? null : info.serviceFeeAsset,
             FromUnixSeconds(info.expiresAt),
             string.IsNullOrWhiteSpace(response.paymentRequest) ? info.depositAddress : response.paymentRequest);
+#endif
     }
 
     internal static SparkCrossChainReceiveRoute MapReceiveRoute(CrossChainRoutePair pair)

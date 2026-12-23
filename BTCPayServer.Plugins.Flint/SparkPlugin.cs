@@ -7,6 +7,9 @@ using BTCPayServer.Hosting;
 using BTCPayServer.Lightning;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Flint.Data;
+#if FLINT_REGTEST_SIMULATOR
+using BTCPayServer.Plugins.Flint.E2E;
+#endif
 using BTCPayServer.Plugins.Flint.Payments;
 using BTCPayServer.Plugins.Flint.Reports;
 using BTCPayServer.Plugins.Flint.Sdk;
@@ -62,6 +65,9 @@ public class SparkPlugin : BaseBTCPayServerPlugin
             return new NBitcoinBolt11Parser(
                 network, provider.GetRequiredService<ILogger<NBitcoinBolt11Parser>>());
         });
+#if FLINT_REGTEST_SIMULATOR
+        services.AddSingleton<StablecoinSimulator>();
+#endif
         services.AddSingleton<ISparkSdkClientFactory, SparkSdkClientFactory>();
 
         // Spark's own published health, read through the SDK's static entry point. No wallet involved, so it
@@ -435,6 +441,12 @@ public class SparkPlugin : BaseBTCPayServerPlugin
             // Mainnet only, resolved once for the reason Stable Balance's is: the chain is fixed for the life of
             // the process, and the SDK refuses a cross-chain configuration anywhere else.
             var networkProvider = provider.GetRequiredService<BTCPayNetworkProvider>();
+#if FLINT_REGTEST_SIMULATOR
+            // The E2E build supplies a deterministic provider in place of the hosted Orchestra service.
+            var available = true;
+#else
+            var available = SparkNetworks.ToNBitcoinNetwork(networkProvider.NetworkType) == Network.Main;
+#endif
             return new StablecoinPaymentService(
                 provider.GetRequiredService<IStablecoinQuoteStore>(),
                 provider.GetRequiredService<IStablecoinInvoiceGateway>(),
@@ -443,7 +455,7 @@ public class SparkPlugin : BaseBTCPayServerPlugin
                 provider.GetRequiredService<StablecoinRouteCache>(),
                 provider.GetRequiredService<ICrossChainValueOracle>(),
                 provider.GetRequiredService<TimeProvider>(),
-                SparkNetworks.ToNBitcoinNetwork(networkProvider.NetworkType) == Network.Main,
+                available,
                 provider.GetRequiredService<ILogger<StablecoinPaymentService>>());
         });
         services.TryAddSingleton<Func<StablecoinPaymentService>>(provider =>

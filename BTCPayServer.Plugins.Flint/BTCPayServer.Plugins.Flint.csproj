@@ -3,6 +3,10 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <DefineConstants Condition="'$(FlintRegtestSimulator)' == 'true'">$(DefineConstants);FLINT_REGTEST_SIMULATOR</DefineConstants>
+    <!-- Keep the E2E simulator build out of the normal bin/obj so it cannot leave test code in a release build. -->
+    <BaseOutputPath Condition="'$(FlintRegtestSimulator)' == 'true'">bin/e2e/</BaseOutputPath>
+    <IntermediateOutputPath Condition="'$(FlintRegtestSimulator)' == 'true'">obj/e2e/$(Configuration)/</IntermediateOutputPath>
     <!--
       AssemblyName is the plugin identifier: BTCPay's loader resolves a plugin's assembly by the
       identifier it was installed under, so the two cannot disagree. Constants.PluginIdentifier holds
@@ -171,6 +175,18 @@
       BTCPayServer.Abstractions.
     -->
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
+  </ItemGroup>
+
+
+  <!--
+    Test-only cross-chain simulator for the BTCPay E2E harness. Excluded from every normal build; only
+    e2e/btcpay/up.sh builds with -p:FlintRegtestSimulator=true and stages the result into BTCPay.
+  -->
+  <ItemGroup>
+    <Compile Remove="E2E/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FlintRegtestSimulator)' == 'true'">
+    <Compile Include="E2E/**/*.cs" />
   </ItemGroup>
 
 </Project>

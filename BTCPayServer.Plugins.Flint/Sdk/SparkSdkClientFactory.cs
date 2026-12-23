@@ -3,6 +3,9 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Breez.Sdk.Spark;
+#if FLINT_REGTEST_SIMULATOR
+using BTCPayServer.Plugins.Flint.E2E;
+#endif
 using Microsoft.Extensions.Logging;
 
 namespace BTCPayServer.Plugins.Flint.Sdk;
@@ -16,16 +19,26 @@ public class SparkSdkClientFactory : ISparkSdkClientFactory
     private readonly IBolt11Parser _bolt11Parser;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<SparkSdkClientFactory> _logger;
+#if FLINT_REGTEST_SIMULATOR
+    private readonly StablecoinSimulator _stablecoinSimulator;
+#endif
 
     public SparkSdkClientFactory(
         ISparkStorageProvider storageProvider,
         IBolt11Parser bolt11Parser,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory
+#if FLINT_REGTEST_SIMULATOR
+        , StablecoinSimulator stablecoinSimulator
+#endif
+    )
     {
         _storageProvider = storageProvider;
         _bolt11Parser = bolt11Parser;
         _loggerFactory = loggerFactory;
         _logger = loggerFactory.CreateLogger<SparkSdkClientFactory>();
+#if FLINT_REGTEST_SIMULATOR
+        _stablecoinSimulator = stablecoinSimulator;
+#endif
     }
 
     public async Task<ISparkSdkClient> ConnectAsync(
@@ -115,7 +128,11 @@ public class SparkSdkClientFactory : ISparkSdkClientFactory
             sdk,
             listenerId,
             _bolt11Parser,
-            _loggerFactory.CreateLogger<SparkSdkClient>());
+            _loggerFactory.CreateLogger<SparkSdkClient>()
+#if FLINT_REGTEST_SIMULATOR
+            , _stablecoinSimulator
+#endif
+        );
     }
 
     /// <summary>
