@@ -136,6 +136,39 @@ public class SparkSettingsCacheTests
     }
 
     [Fact]
+    public async Task Saving_only_sweep_settings_keeps_the_running_wallet()
+    {
+        using var h = await StartedHarness();
+        var client = await h.Service.GetClient(StoreId);
+        var connects = h.Sdk.Connects.Count;
+
+        var edited = (await h.Service.Get(StoreId))!;
+        edited.Sweep.Enabled = true;
+        edited.Sweep.MaxFeePercent = 18;
+        var applied = await h.Service.Set(StoreId, edited);
+
+        Assert.Equal(SparkSettingsApplied.Running, applied);
+        Assert.Equal(connects, h.Sdk.Connects.Count);
+        Assert.Same(client, await h.Service.GetClient(StoreId));
+    }
+
+    [Fact]
+    public async Task Changing_a_non_sweep_setting_reconnects_the_wallet()
+    {
+        using var h = await StartedHarness();
+        var client = await h.Service.GetClient(StoreId);
+        var connects = h.Sdk.Connects.Count;
+
+        var edited = (await h.Service.Get(StoreId))!;
+        edited.ApiKeyOverride = "different-breez-key";
+        var applied = await h.Service.Set(StoreId, edited);
+
+        Assert.Equal(SparkSettingsApplied.Running, applied);
+        Assert.Equal(connects + 1, h.Sdk.Connects.Count);
+        Assert.NotSame(client, await h.Service.GetClient(StoreId));
+    }
+
+    [Fact]
     public async Task A_sweep_configuration_that_persists_does_reach_the_engine()
     {
         // The other half, so the test above cannot be satisfied by a save that never writes anything.
