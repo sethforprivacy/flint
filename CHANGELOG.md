@@ -4,13 +4,47 @@ All notable changes to this plugin are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] — 2026-12-23
 
-USDC and USDT deposit addresses now stop being offered 30 seconds before the provider's quote expires,
-instead of staying on offer for an hour past it.
+Breez Spark SDK 0.32.0 and BTCPay Server 2.5.1, strict LUD-06 description-hash invoices for LNURL and
+Lightning addresses, and a shorter safe-to-send window for USDC/USDT quote addresses. The supported
+BTCPay Server range is unchanged: 2.4.1 or newer.
+
+Validated before shipping:
+- Local unit suite (2,044 total, 1,895 passed, 149 opt-in skips), the Postgres store suite (135/135)
+  and the live Lightspark regtest integration suite (2/2, including a real description-hash invoice)
+  pass on SDK 0.32.0. CI's build, store, live integration and funded regtest jobs pass on this tree;
+  the local Spark stack remains on the known fixture protocol ceiling from 1.4.0 and is advisory.
+  The checkout component's real script is also executed under Node with skewed wall clocks and a fake
+  monotonic clock, pinning the countdown and one-per-cutoff status refetch behaviour.
+- Locked-mode restore passes for both projects.
+- The packaged 1.5.0 release candidate ran on the mainnet dev host after that host moved from BTCPay
+  Server 2.4.6 / NBXplorer 2.6.21 to BTCPay Server 2.5.1 / NBXplorer 2.6.27. All three store wallets
+  started and synced with their balances and identities unchanged (0 / 0 / 838 sat at deployment),
+  plugin 1.5.0 loaded, and no Flint error lines were logged. SDK storage stayed at schema 48, so
+  rolling back the plugin is the previous directory alone (the BTCPay Server upgrade has its own
+  Postgres dump).
+- Two 100-sat mainnet Lightning invoices settled end to end: one paid from another Flint store
+  (sender 838 → 736 sat, receiver 0 → 100 sat, matching preimage) and one paid by an external wallet.
+- A $2 USDT invoice on Ethereum settled end to end on the dev host: quote created 01:57:46Z with
+  provider expiry 01:59:46Z and the new safe cutoff 01:59:16Z; the payer's transaction confirmed
+  01:58:35Z (41s before the cutoff and 71s before provider expiry), the provider swept the deposit,
+  Spark delivery arrived 02:02:47Z (after the quote's own life) and the invoice credited at
+  02:03:18Z: `Settled`, paid 2.00 USD, payment 2.078846 USDT with 0.078846 network cost. The
+  post-quote-life delivery still credited in full via the live-price path.
+- A mainnet description-hash-only invoice created through Greenfield decoded with
+  `h = sha256(metadata)` and no `d` tag. An old quote past its cutoff rendered `quote=null`,
+  `withdrawn.reason=expired`, and an empty Greenfield `paymentLink`; a fresh quote inside the window
+  was reused, and a fresh request after the cutoff minted a new one.
 
 ### Fixed
 
+- **LNURL and Lightning-address invoices are now strictly LUD-06 conformant.** SDK 0.32 splits the
+  BOLT11 description into a `Bolt11InvoiceDescription` union with a `Memo` and a `Hash` arm. When
+  BTCPay sets `DescriptionHashOnly` — which its LNURL and Lightning-address endpoints always do —
+  Flint now puts `sha256(metadata)` in the BOLT11 `h` tag and omits the `d` tag, instead of putting
+  the plain metadata in `d` with no `h` tag. Strict wallets that reject the old shape now accept
+  these invoices. The live regtest suite parses a real description-hash invoice to pin both tags.
 - **USDC and USDT addresses are no longer offered after the provider's quote closes.** The provider's
   quote lasts about two minutes, and a deposit sent after it may never get an order at all — the
   production incident that left a late Ethereum USDC deposit at the deposit address. The checkout now
@@ -30,17 +64,34 @@ instead of staying on offer for an hour past it.
   BTCPay's status once at the cutoff, because the core websocket does not send an event for a quote
   expiring. A slow or fast browser clock can no longer keep an expired address on screen or hide a live
   one, and the absolute `offeredUntil` stays for Cake Pay/integrators. The visibility timer ticks every
-  250ms.
+  250ms and the countdown is shown to the payer.
 - **Checkout text warns that a fresh quote replaces the old address and that exchange withdrawals can
   miss the window.** The old address is never shown once expired or withdrawn.
+- **A conversion amount refusal now reaches the merchant in the plugin's words** instead of the
+  synthesised SDK exception message.
 
 ### Changed
 
+- **Breez Spark SDK 0.28.6 → 0.32.0.** The BOLT11 receive description is wrapped in `Memo` or `Hash`
+  as above; the plugin does not expose the SDK's new bridging, Mt Pelerin or description-hash input
+  surfaces beyond what BTCPay asks for. Unreachable operators and the Lightning service provider now
+  surface as `NetworkException` rather than `SparkException`; Flint already treated both as an
+  unknown/retryable failure rather than a definite refusal, and keeps that classification. The new
+  optional `fixedSats` on the deposit claim fee cap remains unset, preserving the existing on-chain
+  ceiling policy.
+- **BTCPay Server submodule v2.4.7 → v2.5.1.** `BuiltAgainstBTCPayServerVersion` follows the
+  submodule; `MinBTCPayServerVersion` stays at 2.4.1. The end-to-end BTCPay image pin moves to 2.5.1
+  by multi-arch digest, with its paired NBXplorer at 2.6.27, so CI exercises the server version the
+  plugin is compiled against. BTCPay derives `DescriptionHash` for description-hash-only invoices
+  across the supported range (2.4.1 already does; 2.5.1 exposes it read-only and removes the obsolete
+  constructor); Flint uses that value and falls back to hashing the full description if it is absent.
 - **USDC/USDT quote lifetime constants reworked for the short window.** `StablecoinPayments.OfferedPastExpiry`
   (one hour past expiry) is replaced by `OfferSafetyMargin` (30 seconds before expiry), quote reuse
   keeps a 15-second margin before the cutoff instead of two minutes, and `MaxQuotesPerInvoice` increases
   from 10 to 20. `docs/stablecoin-payments.md` and `docs/limitations.md` now describe the offered
-  window, the warning around old addresses, and the unchanged late-crediting behavior.
+  window, the warning around old addresses, the unchanged late-crediting behaviour and the
+  integrator rule to pay only `paymentLink`.
+- **xunit.v3 4.0.3 → 4.0.4** for the test project.
 
 ## [1.4.1] — 2026-12-01
 
