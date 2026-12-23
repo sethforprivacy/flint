@@ -8,7 +8,6 @@ using BTCPayServer.Plugins.Flint.Sdk;
 using BTCPayServer.Plugins.Flint.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Newtonsoft.Json.Linq;
 
 namespace BTCPayServer.Plugins.Flint.E2E;
 
@@ -17,6 +16,7 @@ namespace BTCPayServer.Plugins.Flint.E2E;
 /// receive as the provider would, without a real EVM transfer or hosted provider.
 /// </summary>
 [AllowAnonymous]
+[IgnoreAntiforgeryToken]
 [Route("plugins/flint/e2e/stablecoin")]
 public class E2EStablecoinController : Controller
 {
@@ -37,19 +37,19 @@ public class E2EStablecoinController : Controller
     [HttpPost("{storeId}/deliver")]
     public async Task<IActionResult> Deliver(
         string storeId,
-        [FromBody] JObject? body,
+        [FromBody] E2EStablecoinDeliveryRequest? body,
         CancellationToken cancellationToken)
     {
-        if (body is null || body.Value<string>("depositAddress") is not { Length: > 0 } depositAddress)
+        if (body is null || body.DepositAddress is not { Length: > 0 } depositAddress)
             return BadRequest(new { error = "depositAddress is required." });
 
         if (!_simulator.TryGet(depositAddress, out var quote))
             return NotFound(new { error = "That deposit address was not quoted by the simulator." });
 
-        var paid = ParseAmount(body.Value<string>("paidBaseUnits"), quote.DepositAmount);
-        var delivered = ParseAmount(body.Value<string>("deliveredBaseUnits"), quote.ExpectedReceivedAmount);
-        var txHash = body.Value<string>("txHash") ?? "0x" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
-        var paymentId = body.Value<string>("sdkPaymentId") ?? "sim-payment-" + Guid.NewGuid().ToString("N");
+        var paid = ParseAmount(body.PaidBaseUnits, quote.DepositAmount);
+        var delivered = ParseAmount(body.DeliveredBaseUnits, quote.ExpectedReceivedAmount);
+        var txHash = body.TxHash ?? "0x" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
+        var paymentId = body.SdkPaymentId ?? "sim-payment-" + Guid.NewGuid().ToString("N");
 
         var payment = new SparkPayment(
             paymentId,
@@ -88,6 +88,15 @@ public class E2EStablecoinController : Controller
             txHash,
             depositAddress
         });
+    }
+
+    public sealed class E2EStablecoinDeliveryRequest
+    {
+        public string? DepositAddress { get; set; }
+        public string? PaidBaseUnits { get; set; }
+        public string? DeliveredBaseUnits { get; set; }
+        public string? TxHash { get; set; }
+        public string? SdkPaymentId { get; set; }
     }
 
     private static BigInteger ParseAmount(string? value, BigInteger fallback) =>
