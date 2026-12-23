@@ -253,8 +253,8 @@ Two things about that provisioning are worth knowing before scripting anything s
   what `PluginPacker` would have zipped. `BTCPAY_PLUGINDIR` is set explicitly because BTCPay resolves the
   plugin directory independently of `BTCPAY_DATADIR`.
 
-The three tests each close one host-facing gap, and each is checked against the counterparty rather than
-against the plugin:
+The three Lightning/sweep tests each close one host-facing gap, and each is checked against the counterparty
+rather than against the plugin:
 
 1. an invoice created through Greenfield, its BOLT11 read off the payment-methods endpoint, paid by `lnd-1`,
    reaching `Settled` — with the payment hash BTCPay recorded compared against the hash LND says it paid;
@@ -263,6 +263,17 @@ against the plugin:
    `ILightningClient` from the connection string the provisioner wrote;
 3. `POST /api/v1/stores/{id}/spark/sweep` reaching outcome `Swept`, then `Confirmed` after mining, with the
    record's txid looked up in the fixture's `bitcoind` and its confirmations counted.
+
+A fourth test covers **USDC/USDT at checkout** without the hosted Orchestra provider. `e2e/btcpay/up.sh`
+builds the plugin with `-p:FlintRegtestSimulator=true`, a test-only build flag that compiles a deterministic
+cross-chain receive simulator behind the `ISparkSdkClient` seam and a test-only delivery endpoint; the
+production package does not include either. The test turns the store switch on, creates a USD invoice,
+asks the anonymous checkout quote endpoint for a Base USDC quote (asserting the address, amount and EIP-681
+link), reads the Greenfield payment link, checks a second request reuses the quote while offered, waits
+for the 30-second-before-expiry cutoff and asserts the link is withdrawn, then delivers the completed
+receive and asserts BTCPay settles the invoice and the `Flint Stablecoin Payments` report contains the
+payer transaction. It is the host-level regression test for the offer-window/withdraw and late-delivery
+behaviour; the service-layer matrix remains in the unit suite.
 
 **The fixture's SSP liquidity is the consumable, and the numbers are tight.** The wallet is funded with
 150,000 sats out of the SSP's own Spark leaves, and the deposit is only the first demand: every Spark payment

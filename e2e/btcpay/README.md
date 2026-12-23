@@ -65,6 +65,23 @@ administrator's credentials. `FLINT_BTCPAY_E2E_PORT` moves the port.
 The generated recovery phrase is never captured. It is regtest money out of a fixture `down.sh` destroys,
 and writing a seed into a file beside a checkout is not a habit worth forming.
 
+## Stablecoin E2E simulator
+
+`up.sh` builds `BTCPayServer.Plugins.Flint` with the test-only `FlintRegtestSimulator=true` property. That
+compiles `E2E/` sources excluded from normal builds:
+
+- deterministic Orchestra receive routes (USDC on Base/Ethereum, USDT on Ethereum) and quotes with a
+  configurable lifetime (`FLINT_STABLECOIN_SIM_QUOTE_SECONDS`, set to 50s in the compose file, giving a
+  ~20s offered window after the plugin's 30s safety margin);
+- a test-only `POST /plugins/flint/e2e/stablecoin/{storeId}/deliver` endpoint that hands the plugin the
+  same completed cross-chain Spark payment shape the SDK produces after a provider order settles.
+
+The `BtcpayE2E` stablecoin test uses this to exercise the store switch, invoice prompts, anonymous quote
+endpoint, EIP-681 link, quote reuse, Greenfield payment-link withdrawal at the cutoff, late-delivery
+crediting to a real BTCPay invoice, and the reporting view — without an external provider, real funds or
+an EVM node. A normal release build does not contain the simulator or the delivery endpoint. If you run
+`FLINT_BTCPAY_SKIP_BUILD=1`, make sure the staged plugin was built with that property.
+
 ## The two descriptors are not interchangeable
 
 `network.json` names `https://localhost:8535` and `http://127.0.0.1:5000`, which is right for a client on

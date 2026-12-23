@@ -155,6 +155,25 @@ public sealed class BtcpayE2EStack : IAsyncLifetime
             + $"{Text(status.RootElement, "lightningWiring") ?? "unknown"}");
     }
 
+    /// <summary>POSTs a form anonymously, for the checkout's quote endpoint.</summary>
+    public async Task<JsonDocument> PostFormAnonymousAsync(
+        string path,
+        IEnumerable<KeyValuePair<string, string>> form,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new FormUrlEncodedContent(form)
+        };
+        using var response = await _http!.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new BtcpayGreenfieldException(HttpMethod.Post, path, (int)response.StatusCode, body);
+        return string.IsNullOrWhiteSpace(body)
+            ? JsonDocument.Parse("{}")
+            : JsonDocument.Parse(body);
+    }
+
     /// <summary>Fails with an explanation unless the store's balance can cover <paramref name="needSats"/>.</summary>
     /// <remarks>
     /// A drained wallet here means an earlier test in the run spent more than it was sized for, which is a

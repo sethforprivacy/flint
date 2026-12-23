@@ -183,16 +183,17 @@ say "SSP has $available_sats sats of Spark liquidity"
 # <identifier>/<identifier>.dll. An unpacked copy of the Release build output under that name is
 # byte-for-byte what PluginPacker would have zipped into a .btcpay, minus the zip.
 if [ "${FLINT_BTCPAY_SKIP_BUILD:-0}" != "1" ]; then
-  say "building the plugin (Release)"
+  say "building the plugin (Release, E2E stablecoin simulator)"
   # -m:1 for the reason ci.yml gives: the Razor and BTCPayServer builds race on shared intermediate
   # output under parallel MSBuild.
   "$dotnet_bin" build "$repo_root/BTCPayServer.Plugins.Flint/BTCPayServer.Plugins.Flint.csproj" \
-    -c Release -m:1
+    -c Release -m:1 -p:FlintRegtestSimulator=true
 fi
 
-build_output="$repo_root/BTCPayServer.Plugins.Flint/bin/Release/net10.0"
+build_output="$repo_root/BTCPayServer.Plugins.Flint/bin/e2e/Release/net10.0"
 [ -f "$build_output/BTCPayServer.Plugins.Flint.dll" ] \
-  || die "no plugin assembly at $build_output. Run without FLINT_BTCPAY_SKIP_BUILD=1."
+  || die "no E2E simulator plugin assembly at $build_output. Run without FLINT_BTCPAY_SKIP_BUILD=1
+       so this script can build it with -p:FlintRegtestSimulator=true."
 
 say "staging the plugin into $plugin_dir"
 rm -rf "$plugin_dir"
@@ -305,6 +306,7 @@ api_key="$(api POST /api/v1/api-keys '{
     "btcpay.store.cancreatelightninginvoice",
     "btcpay.store.canviewlightninginvoice",
     "btcpay.store.canuselightningnode",
+    "btcpay.store.canviewreports",
     "btcpay.server.canmodifyserversettings"
   ]
 }' | jq -er '.apiKey')" || die "could not create an API key; check the admin credentials."

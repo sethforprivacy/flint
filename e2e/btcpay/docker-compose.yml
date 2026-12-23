@@ -96,6 +96,10 @@ services:
       # is the --docker descriptor, mounted below; it carries in-network addresses, so it is only
       # meaningful to a process on this network.
       SPARK_LOCAL_REGTEST_NETWORK: /datadir/spark-network.json
+      # Test-only simulator build: how long simulated stablecoin quotes live; the plugin stops offering
+      # an address 30s before expiry, so 50s gives a ~20s offered window (long enough for quote reuse
+      # and to test the cutoff in the E2E suite).
+      FLINT_STABLECOIN_SIM_QUOTE_SECONDS: "50"
     ports:
       # Loopback only. The tests drive it from the host over this port.
       - "127.0.0.1:${FLINT_BTCPAY_E2E_PORT:-14142}:49392"
