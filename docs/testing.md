@@ -182,16 +182,18 @@ It has to be generated rather than committed, because the SSP's identity key and
 certificates are created fresh by every `start.sh` — so **re-run `write-network.sh` after every
 `up.sh`**. Absent the variable the suite skips itself, as the Postgres and integration suites do.
 
-**On SDK 0.27 and later this stack cannot start at all, and that is the fixture rather than the plugin.**
-The SDK now submits the four tree-node status values added in 0.27 (`Consolidated`, `WatchtowerExited`,
-`WatchtowerExitRecovered`, `Returned`) in its status filters, and the fixture's operators — pinned by
-`cashu-regtest` to `benthecarman/spark@83cca565`, from August — reject them with `invalid transfer status:
-unknown tree node status: 16`. The wallet sync fails, the fixture's wallet is never funded, and every test
-here fails in its shared setup after the ten-minute funding timeout. It is worth telling apart from a real
-break: on one and the same fixture, 0.26.1 passes these suites in seconds. CI's `local-regtest` job is
-advisory until the fixture ships current operators (see [CI, releases & upstream
-updates](ci-and-releases.md#ci-releases--upstream-updates)), so a red run there on 0.28+ is expected rather
-than evidence about the plugin.
+**The fixture's upstream operator predates Breez Spark SDK 0.32, so `up.sh` patches it.** The pinned
+`callebtc/cashu-regtest` checkout still builds `benthecarman/spark@83cca565`, which rejects the values SDK
+0.32 sends: tree-node status `RETURNED` (16), adaptor v2 FROST signing for swaps, and the BOLT 3 HTLC
+hash-lock script (`OP_SIZE 32 OP_EQUALVERIFY`) that enforces the 32-byte preimage. `up.sh` applies
+[`e2e/local-regtest/patches/spark-operator-sdk-032.patch`](../e2e/local-regtest/patches/spark-operator-sdk-032.patch),
+which points the fixture's operator Dockerfile at Flint's `sethforprivacy/spark` fork and tags the image
+accordingly; the image-publish workflow applies the same patch before building. Without it the wallet
+cannot sync (`unknown tree node status: 16`) and Lightning sends fail (`cpfp leaf refund tx mismatch`).
+CI's `local-regtest` job stays advisory until the freshly patched images are published on `main` (see
+[CI, releases & upstream updates](ci-and-releases.md#ci-releases--upstream-updates)); a red run right after
+this patch on a fork that cannot pull the new package is a slow source-build timeout, not a plugin
+failure.
 
 The cost is time: the fixture publishes no images, so a cold run builds six services from Rust and Go
 source and takes **tens of minutes** (a few minutes once the layers are cached). On Docker Desktop for macOS

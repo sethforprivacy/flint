@@ -46,6 +46,7 @@ on:
       # workflow itself is here so a change to how images are built is exercised on merge.
       - .github/workflows/local-regtest-images.yml
       - e2e/local-regtest/up.sh
+      - e2e/local-regtest/patches/spark-operator-sdk-032.patch
 
 permissions:
   contents: read
@@ -93,6 +94,11 @@ jobs:
           ref: ${{ steps.pin.outputs.sha }}
           path: cashu-regtest
           persist-credentials: false
+
+      # Same operator fork patch up.sh applies locally, so the published images speak Spark SDK 0.32
+      # instead of the protocol the fixture's pinned upstream operator predates.
+      - name: Patch the fixture's Spark operator for SDK 0.32
+        run: git -C cashu-regtest apply "$GITHUB_WORKSPACE/e2e/local-regtest/patches/spark-operator-sdk-032.patch"
 
       # Produces a buildx bake override file next to the compose file. Bake reads the compose file's
       # `build:` sections natively — contexts, build args, and the inline Dockerfile `ldk` uses, which

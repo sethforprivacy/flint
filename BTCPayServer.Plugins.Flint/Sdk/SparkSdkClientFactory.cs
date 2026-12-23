@@ -313,7 +313,12 @@ public class SparkSdkClientFactory : ISparkSdkClientFactory
             preferSparkOverLightning = false,
             privateEnabledDefault = true,
 
-            syncIntervalSecs = CustomNetworkSyncIntervalSecs
+            syncIntervalSecs = CustomNetworkSyncIntervalSecs,
+
+            // The local Spark fixture's operators predate fee-bump ladders. SDK 0.32 replaces the
+            // anchored CPFP refund with an anchorless one plus a ladder; disabling the ladder keeps
+            // the anchored refund these operators validate and accept.
+            watchtowerFeeLadderEnabled = false
         };
 
         // Leaf and token optimization run as background tasks that talk to the SSP on a timer. On a stack

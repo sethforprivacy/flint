@@ -112,6 +112,13 @@ To bump: update `CASHU_REGTEST_SHA` here **and** the `ref:` in
 checkout, and run the flow above. Read the fixture's diff for moved ports or changed operator keys
 while you are at it; the assertions above will catch some of that, but not a port that moved.
 
+The pinned fixture's upstream Spark operator predates Breez Spark SDK 0.32. `up.sh` therefore applies
+[`patches/spark-operator-sdk-032.patch`](patches/spark-operator-sdk-032.patch) to the checkout, pointing
+`spark/operator-build/Dockerfile` at Flint's `sethforprivacy/spark` fork and changing the compose image tag
+so prebuilt images cannot silently reuse the old operator. The image-publish workflow applies the same
+patch before deriving its targets. Re-check the patch when bumping the fixture, and drop it once upstream
+ships an SDK 0.32-compatible operator.
+
 `up.sh` is the *only* copy of the pin that anything reads programmatically: the images workflow greps
 `CASHU_REGTEST_SHA` out of this file rather than carrying its own, and tags the images it publishes with
 it. So a merged bump republishes the image set automatically (that workflow triggers on pushes to `main`
