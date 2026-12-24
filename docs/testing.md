@@ -241,7 +241,9 @@ administrator, mint an API key, create a store, `POST /api/v1/stores/{id}/spark`
 `seedSource: generate`, read the deposit address back, pay it from the fixture's `bitcoind`, mine, wait for
 the claim, and configure sweeping. It writes `e2e/btcpay/btcpay.json` — base URL, API key, store id and the
 same `fixture` block `network.json` carries — which is the only thing the tests read. The suite itself takes
-about **two minutes**, nearly all of it the cooperative exit.
+about **two minutes**, nearly all of it the cooperative exit. It also changes stable-balance settings four
+times (each change tears down and reconnects the store's Spark wallet) and asserts BTCPay's container start
+timestamp and restart count are unchanged, which exercises the wallet-reconnect path on x64 in CI.
 
 Two things about that provisioning are worth knowing before scripting anything similar.
 

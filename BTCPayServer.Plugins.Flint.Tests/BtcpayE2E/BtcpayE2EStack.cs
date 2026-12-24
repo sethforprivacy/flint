@@ -35,8 +35,9 @@ namespace BTCPayServer.Plugins.Flint.Tests.BtcpayE2E;
 /// act and never a side effect of running the unit suite.
 /// </para>
 /// <para>
-/// <b>Serialised.</b> One store, one wallet, three tests that each move its money, and one chain whose
-/// height they all advance — hence a collection fixture with parallelisation disabled.
+/// <b>Serialised.</b> One store, one wallet, three money-moving tests plus a wallet-reconnect regression
+/// test, and one chain whose height they all advance — hence a collection fixture with parallelisation
+/// disabled.
 /// </para>
 /// </remarks>
 public sealed class BtcpayE2EStack : IAsyncLifetime
@@ -45,6 +46,12 @@ public sealed class BtcpayE2EStack : IAsyncLifetime
 
     /// <summary>Environment variable holding the path to <c>e2e/btcpay/btcpay.json</c>.</summary>
     public const string EnvironmentVariable = "FLINT_BTCPAY_E2E";
+
+    /// <summary>
+    /// The BTCPay container <c>e2e/btcpay/docker-compose.yml</c> creates (fixed by the compose
+    /// <c>name:</c> and service name). Used to observe restarts from the reconnect test.
+    /// </summary>
+    public const string BtcpayContainerName = "flint-btcpay-e2e-flint-e2e-btcpay-1";
 
     /// <summary>
     /// The balance every test leaves behind for the others, in satoshis.
@@ -286,6 +293,15 @@ public sealed class BtcpayGreenfield
         string suffix, string json, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Put, StorePath(suffix), json, cancellationToken);
 
+    /// <summary>
+    /// <c>PUT</c> that also accepts one non-success status and returns its JSON body. Used for endpoints
+    /// whose setting is saved before the SDK reports its network-limited inability to apply it (stable
+    /// balance on regtest answers 422 after storing and reconnecting the wallet).
+    /// </summary>
+    public Task<JsonDocument> PutStoreAcceptingStatusAsync(
+        string suffix, string json, int acceptedStatus, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Put, StorePath(suffix), json, cancellationToken, acceptedStatus);
+
     public Task<JsonDocument> GetAsync(string path, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Get, path, null, cancellationToken);
 
@@ -293,7 +309,8 @@ public sealed class BtcpayGreenfield
         SendAsync(HttpMethod.Post, path, json, cancellationToken);
 
     private async Task<JsonDocument> SendAsync(
-        HttpMethod method, string path, string? json, CancellationToken cancellationToken)
+        HttpMethod method, string path, string? json, CancellationToken cancellationToken,
+        int? acceptedStatus = null)
     {
         using var request = new HttpRequestMessage(method, path);
         if (json is not null)
@@ -302,7 +319,7 @@ public sealed class BtcpayGreenfield
         using var response = await _http.SendAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
 
-        if (!response.IsSuccessStatusCode)
+        if (!response.IsSuccessStatusCode && (int)response.StatusCode != acceptedStatus)
         {
             throw new BtcpayGreenfieldException(
                 method, path, (int)response.StatusCode, body);

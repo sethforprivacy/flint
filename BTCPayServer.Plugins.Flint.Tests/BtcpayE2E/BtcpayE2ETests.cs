@@ -249,6 +249,56 @@ public class BtcpayE2ETests
     }
 
     /// <summary>
+    /// Changing settings that reconcile the running Spark wallet does not restart the BTCPay container.
+    /// </summary>
+    /// <remarks>
+    /// Stable-balance settings are not consumed by the sweep shortcut: changing them calls
+    /// <c>SparkService.Set</c>, which tears down and reconnects the SDK wallet for the same seed. This
+    /// exercises that real reconnect path several times and asserts Docker's container start timestamp and
+    /// restart count are unchanged — the regression check for the SIGBUS crash seen when BTCPay restarted
+    /// around a reconnect, and a guard against a future change that accidentally restarts the host on a
+    /// wallet setting save.
+    /// </remarks>
+    [Fact]
+    public async Task Changing_wallet_settings_reconnects_without_restarting_BTCPay()
+    {
+        Assert.SkipUnless(BtcpayE2EStack.IsEnabled, BtcpayE2EStack.SkipReason);
+
+        var stateBefore = await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct);
+        using var before = await _stack.Api.GetStoreAsync("/spark", Ct);
+        var identityBefore = Text(before.RootElement, "identityPubkey");
+        Assert.True(before.RootElement.GetProperty("walletRunning").GetBoolean());
+
+        // End back on the default 10 bps so the store's configuration is left as the suite found it.
+        foreach (var maxSlippageBps in new[] { 11, 12, 13, 10 })
+        {
+            using var updated = await _stack.Api.PutStoreAcceptingStatusAsync(
+                "/spark/stable-balance",
+                $$"""{"enabled":false,"maxSlippageBps":{{maxSlippageBps.ToString(CultureInfo.InvariantCulture)}}}""",
+                422,
+                Ct);
+            Assert.Equal(
+                maxSlippageBps,
+                updated.RootElement.GetProperty("settings").GetProperty("maxSlippageBps").GetInt32());
+            Assert.True(updated.RootElement.GetProperty("walletRunning").GetBoolean());
+
+            using var status = await _stack.Api.GetStoreAsync("/spark", Ct);
+            Assert.True(status.RootElement.GetProperty("walletRunning").GetBoolean());
+            Assert.Equal(identityBefore, Text(status.RootElement, "identityPubkey"));
+
+            // A crash could land just after the HTTP response; give it a moment to surface before inspecting.
+            await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            Assert.Equal(
+                stateBefore,
+                await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct));
+        }
+
+        Assert.Equal(
+            stateBefore,
+            await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct));
+    }
+
+    /// <summary>
     /// A manual sweep through Greenfield reaches <c>Swept</c>, and the record reaches <c>Confirmed</c> once
     /// the exit is mined.
     /// </summary>

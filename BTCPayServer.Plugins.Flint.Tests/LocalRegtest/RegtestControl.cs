@@ -117,6 +117,17 @@ public sealed class RegtestControl
         _ = await LncliJsonAsync(["getinfo"], cancellationToken);
     }
 
+    /// <summary>
+    /// Docker's started-at timestamp and restart count for a container. Used to prove a test's settings
+    /// change did not restart the BTCPay container rather than merely that it answered again afterwards.
+    /// </summary>
+    public async Task<string> ContainerStateAsync(
+        string container, CancellationToken cancellationToken = default) =>
+        (await RunAsync(
+            ["docker", "inspect", "--format", "{{.State.StartedAt}} {{.RestartCount}}", container],
+            TimeSpan.FromSeconds(30),
+            cancellationToken)).Trim();
+
     #region bitcoind
 
     /// <summary>Runs <c>bitcoin-cli</c> against the fixture's funded wallet and returns raw stdout.</summary>
