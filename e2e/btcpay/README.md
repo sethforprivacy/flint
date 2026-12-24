@@ -63,7 +63,7 @@ administrator's credentials. `FLINT_BTCPAY_E2E_PORT` moves the port.
    plugin provides for a claim the automatic worker priced too low). Deliberately not the SSP's admin API: a
    deposit credited out of band would prove nothing about how the plugin configures the SDK.
 6. **Configures sweeping** with a static destination and a fee ceiling this chain's exit fee can actually
-   clear, and writes `btcpay.json`.
+   clear, and writes `btcpay.json` (including the live BTCPay container id from `compose ps -q`).
 
 The generated recovery phrase is never captured. It is regtest money out of a fixture `down.sh` destroys,
 and writing a seed into a file beside a checkout is not a habit worth forming.

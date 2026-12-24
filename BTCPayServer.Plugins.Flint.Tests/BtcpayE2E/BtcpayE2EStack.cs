@@ -48,10 +48,11 @@ public sealed class BtcpayE2EStack : IAsyncLifetime
     public const string EnvironmentVariable = "FLINT_BTCPAY_E2E";
 
     /// <summary>
-    /// The BTCPay container <c>e2e/btcpay/docker-compose.yml</c> creates (fixed by the compose
-    /// <c>name:</c> and service name). Used to observe restarts from the reconnect test.
+    /// The live BTCPay container id, resolved by <c>e2e/btcpay/up.sh</c> via <c>compose ps -q</c> and
+    /// written into <c>btcpay.json</c>. Do not derive the name from the compose file: CI sets
+    /// <c>COMPOSE_PROJECT_NAME=cashu</c>, so the container is <c>cashu-flint-e2e-btcpay-1</c> there.
     /// </summary>
-    public const string BtcpayContainerName = "flint-btcpay-e2e-flint-e2e-btcpay-1";
+    public string ContainerId { get; private set; } = null!;
 
     /// <summary>
     /// The balance every test leaves behind for the others, in satoshis.
@@ -121,6 +122,7 @@ public sealed class BtcpayE2EStack : IAsyncLifetime
         var baseUrl = Required("baseUrl");
         var apiKey = Required("apiKey");
         StoreId = Required("storeId");
+        ContainerId = Required("containerId");
 
         _http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromMinutes(3) };
         // `token <key>`, BTCPay's own scheme for an API key. Not Bearer, and not Basic: the key is not a

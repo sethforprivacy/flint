@@ -450,14 +450,19 @@ api PUT "/api/v1/stores/$store_id/spark/sweep" "$(jq -nc --arg a "$sweep_destina
 # ---------------------------------------------------------------------------------------------
 # 7. The handoff file.
 # ---------------------------------------------------------------------------------------------
-# Shape the BtcpayE2E fixture reads: baseUrl / apiKey / storeId plus the same `fixture` block network.json
-# carries, so the test suite can reuse RegtestControl unchanged to drive bitcoind and lnd-1.
+# Shape the BtcpayE2E fixture reads: baseUrl / apiKey / storeId / containerId plus the same `fixture`
+# block network.json carries, so the test suite can reuse RegtestControl unchanged to drive bitcoind
+# and lnd-1, and can inspect the actual BTCPay container regardless of the compose project name (CI
+# overrides it with COMPOSE_PROJECT_NAME=cashu).
+btcpay_container_id="$(compose ps -q flint-e2e-btcpay | head -n 1)"
+[ -n "$btcpay_container_id" ] || die "could not resolve the BTCPay container id with compose ps."
 jq -n \
   --arg baseUrl "$base_url" \
   --arg apiKey "$api_key" \
   --arg storeId "$store_id" \
+  --arg containerId "$btcpay_container_id" \
   --argjson fixture "$(jq '.fixture' "$descriptor")" \
-  '{baseUrl: $baseUrl, apiKey: $apiKey, storeId: $storeId, fixture: $fixture}' > "$output"
+  '{baseUrl: $baseUrl, apiKey: $apiKey, storeId: $storeId, containerId: $containerId, fixture: $fixture}' > "$output"
 chmod 600 "$output"
 
 echo ""

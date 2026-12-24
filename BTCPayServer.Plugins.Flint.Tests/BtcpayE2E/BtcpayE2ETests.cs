@@ -254,17 +254,23 @@ public class BtcpayE2ETests
     /// <remarks>
     /// Stable-balance settings are not consumed by the sweep shortcut: changing them calls
     /// <c>SparkService.Set</c>, which tears down and reconnects the SDK wallet for the same seed. This
-    /// exercises that real reconnect path several times and asserts Docker's container start timestamp and
-    /// restart count are unchanged — the regression check for the SIGBUS crash seen when BTCPay restarted
-    /// around a reconnect, and a guard against a future change that accidentally restarts the host on a
-    /// wallet setting save.
+    /// exercises that real reconnect path several times, verifies the BTCPay log gained one shutdown and
+    /// one connect line per save, and asserts Docker's container start timestamp and restart count are
+    /// unchanged. The SIGBUS that prompted this was caused by replacing mapped plugin files under a live
+    /// container, not by reconnect itself; this test guards against a future change that accidentally
+    /// restarts the host on a wallet setting save and provides the x64 reconnect check.
     /// </remarks>
     [Fact]
     public async Task Changing_wallet_settings_reconnects_without_restarting_BTCPay()
     {
         Assert.SkipUnless(BtcpayE2EStack.IsEnabled, BtcpayE2EStack.SkipReason);
 
-        var stateBefore = await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct);
+        var container = _stack.ContainerId;
+        var stateBefore = await _stack.Control.ContainerStateAsync(container, Ct);
+        var logsBefore = await _stack.Control.ContainerLogsAsync(container, Ct);
+        var shutdownsBefore = CountOccurrences(logsBefore, "Spark wallet shut down");
+        var connectsBefore = CountOccurrences(logsBefore, "Spark wallet connected on Regtest");
+
         using var before = await _stack.Api.GetStoreAsync("/spark", Ct);
         var identityBefore = Text(before.RootElement, "identityPubkey");
         Assert.True(before.RootElement.GetProperty("walletRunning").GetBoolean());
@@ -290,12 +296,31 @@ public class BtcpayE2ETests
             await Task.Delay(TimeSpan.FromSeconds(1), Ct);
             Assert.Equal(
                 stateBefore,
-                await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct));
+                await _stack.Control.ContainerStateAsync(container, Ct));
         }
 
+        var logsAfter = await _stack.Control.ContainerLogsAsync(container, Ct);
+        Assert.Equal(
+            4,
+            CountOccurrences(logsAfter, "Spark wallet shut down") - shutdownsBefore);
+        Assert.Equal(
+            4,
+            CountOccurrences(logsAfter, "Spark wallet connected on Regtest") - connectsBefore);
         Assert.Equal(
             stateBefore,
-            await _stack.Control.ContainerStateAsync(BtcpayE2EStack.BtcpayContainerName, Ct));
+            await _stack.Control.ContainerStateAsync(container, Ct));
+    }
+
+    private static int CountOccurrences(string text, string needle)
+    {
+        var count = 0;
+        for (var index = text.IndexOf(needle, StringComparison.Ordinal); index >= 0;
+             index = text.IndexOf(needle, index + needle.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
     }
 
     /// <summary>
