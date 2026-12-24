@@ -357,6 +357,8 @@ public class SparkCustomNetworkTests
         Assert.False(applied.preferSparkOverLightning);
         Assert.True(applied.privateEnabledDefault);
         Assert.Equal(SparkSdkClientFactory.CustomNetworkSyncIntervalSecs, applied.syncIntervalSecs);
+        Assert.Null(defaults.watchtowerFeeLadderEnabled);
+        Assert.False(applied.watchtowerFeeLadderEnabled);
 
         var leafOptimization = applied.leafOptimizationConfig;
         var tokenOptimization = applied.tokenOptimizationConfig;

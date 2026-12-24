@@ -16,6 +16,9 @@ name: Local regtest images
 # workflow greps it out of that file rather than carrying its own copy, so the images can only ever be
 # built from the revision up.sh will verify its checkout against. (local-regtest.yml's own `ref:` is the
 # third copy, and up.sh fails loudly when it drifts — that is the check that keeps all three honest.)
+# Each published tag also includes the image's own compose tag (`<pin>-<image tag>`), so a change to
+# the operator patch commit (which changes `cashu-spark-operator-sdk032`'s tag) republishes a new tag
+# instead of reusing an image built from the old operator.
 #
 # ONE SOURCE OF TRUTH for the image set: `docker compose --profile spark config`. The services that need
 # building, and the exact local image name each one expects, are read out of the pinned compose file
@@ -46,6 +49,7 @@ on:
       # workflow itself is here so a change to how images are built is exercised on merge.
       - .github/workflows/local-regtest-images.yml
       - e2e/local-regtest/up.sh
+      - e2e/local-regtest/patches/spark-operator-sdk-032.patch
 
 permissions:
   contents: read
@@ -94,6 +98,11 @@ jobs:
           path: cashu-regtest
           persist-credentials: false
 
+      # Same operator fork patch up.sh applies locally, so the published images speak Spark SDK 0.32
+      # instead of the protocol the fixture's pinned upstream operator predates.
+      - name: Patch the fixture's Spark operator for SDK 0.32
+        run: git -C cashu-regtest apply "$GITHUB_WORKSPACE/e2e/local-regtest/patches/spark-operator-sdk-032.patch"
+
       # Produces a buildx bake override file next to the compose file. Bake reads the compose file's
       # `build:` sections natively — contexts, build args, and the inline Dockerfile `ldk` uses, which
       # no `docker/build-push-action` invocation could express — and this override only replaces each
@@ -125,7 +134,7 @@ jobs:
                 | {
                     target: ( $targets | map({
                         (.key): {
-                          tags: [ $prefix + "/" + (.value.image | split(":")[0]) + ":" + $pin ],
+                          tags: [ $prefix + "/" + (.value.image | split(":")[0]) + ":" + $pin + "-" + (.value.image | split(":")[1]) ],
                           platforms: [ "linux/amd64" ],
                           "cache-from": [ "type=gha,scope=" + (.value.image | split(":")[0]) ],
                           "cache-to": [ "type=gha,mode=max,scope=" + (.value.image | split(":")[0]) ]

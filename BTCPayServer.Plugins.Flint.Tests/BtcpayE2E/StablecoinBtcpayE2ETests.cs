@@ -185,7 +185,7 @@ public class StablecoinBtcpayE2ETests
 
             using (var report = await _stack.Api.PostStoreAsync(
                        "/reports",
-                       """{"search":"view:Flint Stablecoin Payments startdate:2020-01-01T00:00:00Z"}""",
+                       """{"search":"view:Flint Stablecoin Payments,startdate:2020-01-01T00:00:00Z"}""",
                        Ct))
             {
                 var rows = report.RootElement.GetProperty("data").ToString();

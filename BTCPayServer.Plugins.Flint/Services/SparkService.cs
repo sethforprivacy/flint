@@ -2613,6 +2613,21 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
     }
 
     /// <summary>
+    /// True when every persisted setting except the sweep block is unchanged. The comparison is
+    /// derived from the same cloned settings object the store persists, so a newly added property
+    /// cannot be forgotten here (and <c>Clone_copies_every_property</c> keeps that clone complete).
+    /// </summary>
+    private static bool NonSweepSettingsEqual(SparkSettings left, SparkSettings right) =>
+        string.Equals(NonSweepFingerprint(left), NonSweepFingerprint(right), StringComparison.Ordinal);
+
+    private static string NonSweepFingerprint(SparkSettings settings)
+    {
+        var copy = settings.Clone();
+        copy.Sweep = new SweepSettings();
+        return Newtonsoft.Json.JsonConvert.SerializeObject(copy);
+    }
+
+    /// <summary>
     /// Persists settings for a store and reconciles the running instance with them. Passing null removes the
     /// configuration and shuts the instance down.
     /// </summary>
@@ -2682,7 +2697,20 @@ public class SparkService : EventHostedServiceBase, ISparkClientResolver, ISpark
 
             // Cached as a copy, for the same reason Get hands one out: the caller still holds this object, and
             // an edit it makes after this returns must not reach into the cache.
+            var previous = _settings.TryGetValue(storeId, out var existing) ? existing : null;
             _settings[storeId] = settings.Clone();
+
+            // Saving only sweep configuration must not tear down and reconnect a running wallet: the sweep
+            // block is not consumed by the SDK instance, and the disconnect interrupts in-flight SDK work
+            // for no reason. Only an existing running instance with every other setting unchanged
+            // qualifies; anything else still goes through the full restart path below.
+            if (previous is not null
+                && _instances.ContainsKey(storeId)
+                && NonSweepSettingsEqual(previous, settings))
+            {
+                return SparkSettingsApplied.Running;
+            }
+
             var declined = await StartInstanceAsync(storeId, settings, CancellationToken).ConfigureAwait(false);
             return declined is null
                 ? SparkSettingsApplied.Running

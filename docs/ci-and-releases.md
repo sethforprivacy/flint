@@ -31,20 +31,17 @@
 
   | trigger | gates? | why |
   |---|---|---|
-  | `workflow_call` from `package.yml` (a `v*` tag) | **no, since 1.4.0** | it blocked until the fixture could no longer run the shipped SDK — see "the fixture's protocol ceiling" below. `package.yml` still `needs` it and still refuses a failed or cancelled need, so the wiring is intact and the gate returns the day the fixture's operators catch up |
-  | a `release/*` PR | **no, since 1.4.0** | same reason; it blocked until then, because releasing by merging a `release/vX.Y.Z` PR makes that PR the moment to learn about a broken stack |
+  | `workflow_call` from `package.yml` (a `v*` tag) | **yes** | `package.yml` still `needs` it and refuses a failed or cancelled need; the fixture is patched to an SDK 0.32-compatible operator fork, so a tag cannot produce a release over a stack that cannot settle a payment |
+  | a `release/*` PR | **yes** | releasing by merging a `release/vX.Y.Z` PR makes that PR the moment to learn about a broken stack; the same patched fixture runs here |
   | ordinary PRs, schedule, dispatch | no — `continue-on-error` | no measured flake rate yet, and the fixture is six services with keyshare generation and channel gossip to wait on (plus a BTCPay container now); a flaky fixture blocking every merge would cost more than the gap it closes. Unlike `integration-test` the dependency is not a third-party service, so red here is likelier to be our bug — the argument for eventually promoting this case too, once the daily schedule has accumulated a pass/fail record, exactly as `funded-regtest-test` earned its gate |
 
-  **The fixture's protocol ceiling, stated plainly.** Breez Spark SDK 0.27 added four values to the
-  tree-node status enum — `Consolidated`, `WatchtowerExited`, `WatchtowerExitRecovered`, `Returned` — and
-  submits them in the status filters it sends the operators. `cashu-regtest` pins its operators to
-  `benthecarman/spark@83cca565` (2026-08-25), which predates them and answers the first wallet sync with
-  `invalid transfer status: unknown tree node status: 16`; the SDK reports that as a failed sync, the
-  fixture's wallet is never funded, and every suite in this workflow fails at initialisation. Measured on
-  one fixture with full SSP liquidity: SDK 0.26.1 passes these suites in seconds, 0.27.2 and 0.28.4 cannot
-  start. Nothing this repository pins can fix it — the fork's last commit is 2026-08-25 and `breez/spark`'s
-  public mirror stops in April — so the job keeps running and reporting, and the gate comes back by
-  deleting one `continue-on-error` when the fixture ships operators that speak the current protocol.
+  **SDK 0.32 fixture patch.** The pinned `cashu-regtest` checkout's upstream operator
+  (`benthecarman/spark@83cca565`) predates Breez Spark SDK 0.32 and rejects tree-node status `RETURNED`
+  (16), adaptor v2 FROST signing, and the BOLT 3 HTLC hash-lock script. `up.sh` and
+  `local-regtest-images.yml` apply `e2e/local-regtest/patches/spark-operator-sdk-032.patch`, pointing the
+  operator Dockerfile at Flint's `sethforprivacy/spark` fork commit and tagging the image accordingly.
+  The full LocalRegtest + BtcpayE2E stack passed locally against SDK 0.32 with this operator. The release
+  gate is restored in the workflow; ordinary PRs remain advisory on the gate expression below.
 
   The gating is one job-level expression,
   `continue-on-error: ${{ !(inputs.blocking || startsWith(github.head_ref, 'release/')) }}`. The
@@ -64,10 +61,12 @@
   a release. The fixture publishes no images, so compose built the Spark operators (Rust), `open-ssp`
   (Go), Electrs (Rust) and `ldk-server` (Rust) from source on every run — around **40 minutes** on a
   cache-less hosted runner, and the whole reason `local-regtest` was advisory on every trigger. This
-  workflow builds those four once per pinned fixture SHA and pushes them to
-  `ghcr.io/sethforprivacy/flint-regtest/<image>:<cashu-regtest-sha>`; `up.sh` pulls each one and
-  `docker tag`s it to the local name the pinned compose file expects, so compose finds it and skips the
-  build. That is the difference between ~40 minutes and **~10–15**.
+  workflow builds those four once per pinned fixture revision and image tag and pushes them to
+  `ghcr.io/sethforprivacy/flint-regtest/<image>:<cashu-regtest-sha>-<compose-image-tag>`; `up.sh` pulls
+  each one and `docker tag`s it to the local name the pinned compose file expects, so compose finds it
+  and skips the build. Including the compose image tag means a change to the patched operator commit
+  (which changes `cashu-spark-operator-sdk032`'s tag) publishes a new tag instead of serving the old
+  operator. That is the difference between ~40 minutes and **~10–15**.
   - It runs on manual dispatch and on pushes to `main` touching `up.sh` or itself, so a merged pin bump
     republishes the set. `CASHU_REGTEST_SHA` in `up.sh` is the single source of truth for the revision
     (the workflow greps it out rather than carrying a copy), and
@@ -173,8 +172,10 @@
   branch protection. Making it a required check would extend a fixture's flake rate to every merge,
   which is the thing that expression exists to avoid.
 - **GHCR package visibility**: `local-regtest-images.yml` creates four packages under
-  `ghcr.io/sethforprivacy/flint-regtest/`, and GitHub creates a package **private** on its first push.
+  `ghcr.io/sethforprivacy/flint-regtest/` (including the patched operator package
+  `cashu-spark-operator-sdk032`), and GitHub creates each package **private** on its first push.
   Make each one public (Packages → the package → Package settings → Change visibility) so a fork's
   `local-regtest` run can pull them; the same-repository case works either way, because that job logs
   in to GHCR with `GITHUB_TOKEN`. A private package is a slow run, not a broken one — `up.sh` warns
-  and builds from source.
+  and builds from source. The new operator package will need this one-time visibility change after its
+  first publish on `main`.

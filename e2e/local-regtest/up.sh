@@ -65,6 +65,23 @@ if [ "$head_sha" != "$CASHU_REGTEST_SHA" ]; then
   exit 1
 fi
 
+# The pinned fixture's operator predates Breez Spark SDK 0.32 and rejects the protocol values the SDK
+# sends (tree-node status RETURNED, adaptor v2 FROST, the BOLT 3 hash-lock script). Patch the checkout
+# to build Flint's operator fork instead; the patch is idempotent and only touches the build/tag lines
+# in the fixture's compose file and operator Dockerfile. The images workflow applies the same patch so
+# prebuilt images match what this script runs.
+operator_patch="$script_dir/patches/spark-operator-sdk-032.patch"
+if git -C "$checkout" apply --reverse --check "$operator_patch" >/dev/null 2>&1; then
+  :
+elif git -C "$checkout" apply --check "$operator_patch" >/dev/null 2>&1; then
+  echo "==> patching the fixture's Spark operator to Flint's SDK 0.32 operator fork"
+  git -C "$checkout" apply "$operator_patch"
+else
+  echo "error: $operator_patch neither applies to nor is already applied in $checkout" >&2
+  echo "       Restore the fixture checkout (git checkout -- docker-compose.yml spark/operator-build/Dockerfile)." >&2
+  exit 1
+fi
+
 # What the fixture's own CI does before `start.sh` (.github/workflows/ci.yml, spark-regtest job),
 # and it is load-bearing rather than cargo cult: the compose file bind-mounts ./data and ./spark
 # into containers that run as assorted non-root uids — lightningd, lnd, the operators — and those
@@ -159,7 +176,12 @@ else
       echo "    $local_image is already present locally"
       continue
     fi
-    remote="$image_prefix/${local_image%%:*}:$CASHU_REGTEST_SHA"
+    # Both the fixture pin and the image's own compose tag are in the published tag. The
+    # operator image's compose tag is the fork commit from the SDK 0.32 patch, so changing the
+    # patch alone produces a new tag (and a fresh pull/build) instead of silently pulling the
+    # old operator under a new local name.
+    local_tag="${local_image##*:}"
+    remote="$image_prefix/${local_image%%:*}:$CASHU_REGTEST_SHA-$local_tag"
     echo "    pulling $remote"
     if docker pull --quiet --platform linux/amd64 "$remote" >/dev/null 2>&1 \
       && docker tag "$remote" "$local_image"; then
