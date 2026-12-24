@@ -188,8 +188,11 @@ certificates are created fresh by every `start.sh` — so **re-run `write-networ
 hash-lock script (`OP_SIZE 32 OP_EQUALVERIFY`) that enforces the 32-byte preimage. `up.sh` applies
 [`e2e/local-regtest/patches/spark-operator-sdk-032.patch`](../e2e/local-regtest/patches/spark-operator-sdk-032.patch),
 which points the fixture's operator Dockerfile at Flint's `sethforprivacy/spark` fork and tags the image
-accordingly; the image-publish workflow applies the same patch before building. Without it the wallet
-cannot sync (`unknown tree node status: 16`) and Lightning sends fail (`cpfp leaf refund tx mismatch`).
+accordingly; the image-publish workflow applies the same patch before building. The same patch updates the
+fixture's own `spark/test` acceptance client to Breez SDK 0.32.0 (with the fee-bump ladder disabled to
+match the operator's current SP-4089 gap), so `FLINT_REGTEST_FULL=1`'s `cashu-spark-e2e` suite still runs.
+Without the patch the wallet cannot sync (`unknown tree node status: 16`) and Lightning sends fail
+(`cpfp leaf refund tx mismatch`).
 CI's `local-regtest` job is blocking on `release/*` PRs and tag builds and advisory on ordinary PRs,
 schedule and dispatch (see [CI, releases & upstream updates](ci-and-releases.md#ci-releases--upstream-updates)).
 The first run after a fixture-pin or patch-tag change builds any missing images from source until
