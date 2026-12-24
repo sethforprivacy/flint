@@ -190,10 +190,11 @@ hash-lock script (`OP_SIZE 32 OP_EQUALVERIFY`) that enforces the 32-byte preimag
 which points the fixture's operator Dockerfile at Flint's `sethforprivacy/spark` fork and tags the image
 accordingly; the image-publish workflow applies the same patch before building. Without it the wallet
 cannot sync (`unknown tree node status: 16`) and Lightning sends fail (`cpfp leaf refund tx mismatch`).
-CI's `local-regtest` job stays advisory until the freshly patched images are published on `main` (see
-[CI, releases & upstream updates](ci-and-releases.md#ci-releases--upstream-updates)); a red run right after
-this patch on a fork that cannot pull the new package is a slow source-build timeout, not a plugin
-failure.
+CI's `local-regtest` job is blocking on `release/*` PRs and tag builds and advisory on ordinary PRs,
+schedule and dispatch (see [CI, releases & upstream updates](ci-and-releases.md#ci-releases--upstream-updates)).
+The first run after a fixture-pin or patch-tag change builds any missing images from source until
+`local-regtest-images.yml` publishes the new tags on `main`; on an ordinary PR, where the job is advisory,
+read the test summaries in the log because the job can show green even when a suite failed.
 
 The cost is time: the fixture publishes no images, so a cold run builds six services from Rust and Go
 source and takes **tens of minutes** (a few minutes once the layers are cached). On Docker Desktop for macOS
