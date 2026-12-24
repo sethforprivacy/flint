@@ -116,8 +116,11 @@ The pinned fixture's upstream Spark operator predates Breez Spark SDK 0.32. `up.
 [`patches/spark-operator-sdk-032.patch`](patches/spark-operator-sdk-032.patch) to the checkout, pointing
 `spark/operator-build/Dockerfile` at Flint's `sethforprivacy/spark` fork and changing the compose image tag
 so prebuilt images cannot silently reuse the old operator. The image-publish workflow applies the same
-patch before deriving its targets. Re-check the patch when bumping the fixture, and drop it once upstream
-ships an SDK 0.32-compatible operator.
+patch before deriving its targets. The patch also updates the fixture's own `spark/test` acceptance client
+from its old Breez SDK pin to Breez SDK 0.32.0 (`9d3564d`), adapting its five changed API calls and
+disabling the fee-bump ladder in that client because the fixture operator does not support SP-4089 yet;
+that keeps `FLINT_REGTEST_FULL=1`'s `cashu-spark-e2e` acceptance suite working. Re-check the patch when
+bumping the fixture, and drop it once upstream ships an SDK 0.32-compatible operator.
 
 `up.sh` is the *only* copy of the pin that anything reads programmatically: the images workflow greps
 `CASHU_REGTEST_SHA` out of this file rather than carrying its own, and tags each published image with

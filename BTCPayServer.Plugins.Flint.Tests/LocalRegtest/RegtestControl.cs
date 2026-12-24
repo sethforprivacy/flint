@@ -117,6 +117,22 @@ public sealed class RegtestControl
         _ = await LncliJsonAsync(["getinfo"], cancellationToken);
     }
 
+    /// <summary>
+    /// Docker's started-at timestamp and restart count for a container. Used to prove a test's settings
+    /// change did not restart the BTCPay container rather than merely that it answered again afterwards.
+    /// </summary>
+    public async Task<string> ContainerStateAsync(
+        string container, CancellationToken cancellationToken = default) =>
+        (await RunAsync(
+            ["docker", "inspect", "--format", "{{.State.StartedAt}} {{.RestartCount}}", container],
+            TimeSpan.FromSeconds(30),
+            cancellationToken)).Trim();
+
+    /// <summary>Reads a container's logs (stdout and stderr) so a test can check wallet reconnect cycles.</summary>
+    public Task<string> ContainerLogsAsync(
+        string container, CancellationToken cancellationToken = default) =>
+        RunAsync(["docker", "logs", container], TimeSpan.FromSeconds(30), cancellationToken, includeStderr: true);
+
     #region bitcoind
 
     /// <summary>Runs <c>bitcoin-cli</c> against the fixture's funded wallet and returns raw stdout.</summary>
@@ -433,7 +449,8 @@ public sealed class RegtestControl
     /// killed with its whole tree — <c>docker exec</c> otherwise leaves the in-container command running.
     /// </remarks>
     private static async Task<string> RunAsync(
-        IReadOnlyList<string> command, TimeSpan timeout, CancellationToken cancellationToken)
+        IReadOnlyList<string> command, TimeSpan timeout, CancellationToken cancellationToken,
+        bool includeStderr = false)
     {
         var info = new ProcessStartInfo(command[0])
         {
@@ -497,7 +514,7 @@ public sealed class RegtestControl
                 $"exited {process.ExitCode.ToString(CultureInfo.InvariantCulture)}");
         }
 
-        return stdout.ToString();
+        return includeStderr ? stdout.Append(stderr).ToString() : stdout.ToString();
     }
 
     private static void TryKill(Process process)

@@ -188,8 +188,11 @@ certificates are created fresh by every `start.sh` — so **re-run `write-networ
 hash-lock script (`OP_SIZE 32 OP_EQUALVERIFY`) that enforces the 32-byte preimage. `up.sh` applies
 [`e2e/local-regtest/patches/spark-operator-sdk-032.patch`](../e2e/local-regtest/patches/spark-operator-sdk-032.patch),
 which points the fixture's operator Dockerfile at Flint's `sethforprivacy/spark` fork and tags the image
-accordingly; the image-publish workflow applies the same patch before building. Without it the wallet
-cannot sync (`unknown tree node status: 16`) and Lightning sends fail (`cpfp leaf refund tx mismatch`).
+accordingly; the image-publish workflow applies the same patch before building. The same patch updates the
+fixture's own `spark/test` acceptance client to Breez SDK 0.32.0 (with the fee-bump ladder disabled to
+match the operator's current SP-4089 gap), so `FLINT_REGTEST_FULL=1`'s `cashu-spark-e2e` suite still runs.
+Without the patch the wallet cannot sync (`unknown tree node status: 16`) and Lightning sends fail
+(`cpfp leaf refund tx mismatch`).
 CI's `local-regtest` job is blocking on `release/*` PRs and tag builds and advisory on ordinary PRs,
 schedule and dispatch (see [CI, releases & upstream updates](ci-and-releases.md#ci-releases--upstream-updates)).
 The first run after a fixture-pin or patch-tag change builds any missing images from source until
@@ -236,9 +239,14 @@ e2e/btcpay/down.sh                          # BTCPay side only; then e2e/local-r
 `/api/v1/health`, and then does everything a merchant would do, over Greenfield: create the first
 administrator, mint an API key, create a store, `POST /api/v1/stores/{id}/spark` with
 `seedSource: generate`, read the deposit address back, pay it from the fixture's `bitcoind`, mine, wait for
-the claim, and configure sweeping. It writes `e2e/btcpay/btcpay.json` — base URL, API key, store id and the
-same `fixture` block `network.json` carries — which is the only thing the tests read. The suite itself takes
-about **two minutes**, nearly all of it the cooperative exit.
+the claim, and configure sweeping. It writes `e2e/btcpay/btcpay.json` — base URL, API key, store id, the
+live BTCPay container id (resolved with `compose ps -q`, so CI's `COMPOSE_PROJECT_NAME=cashu` override is
+followed) and the same `fixture` block `network.json` carries — which is the only thing the tests read. The
+suite itself takes about **two minutes**, nearly all of it the cooperative exit. It also changes
+stable-balance settings four times (each change tears down and reconnects the store's Spark wallet),
+verifies the BTCPay log gained four `Spark wallet shut down` and four `Spark wallet connected` lines, and
+asserts the container start timestamp and restart count are unchanged, which exercises the reconnect path
+on x64 in CI.
 
 Two things about that provisioning are worth knowing before scripting anything similar.
 

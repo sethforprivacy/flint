@@ -22,3 +22,99 @@ diff --git a/spark/operator-build/Dockerfile b/spark/operator-build/Dockerfile
  RUN mkdir /src \
   && tar -xzf /tmp/spark.tar.gz --strip-components=1 -C /src
  
+diff --git a/spark/test/Dockerfile b/spark/test/Dockerfile
+--- a/spark/test/Dockerfile
++++ b/spark/test/Dockerfile
+@@ -1,7 +1,7 @@
+ FROM rust:1.92-slim-bookworm AS builder
+ RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev pkg-config libssl-dev git \
+  && rm -rf /var/lib/apt/lists/*
+-ADD https://github.com/breez/spark-sdk/archive/a3fac0e8f1f38e7e3dca110a22f37dd3264e2bde.tar.gz /tmp/sdk.tar.gz
++ADD https://github.com/breez/spark-sdk/archive/9d3564d12edd981a9a828ad3f1749763cc511506.tar.gz /tmp/sdk.tar.gz
+ RUN mkdir /sdk && tar -xzf /tmp/sdk.tar.gz --strip-components=1 -C /sdk
+ WORKDIR /app
+ ENV CARGO_BUILD_JOBS=2
+@@ -9,7 +9,7 @@
+ COPY src ./src
+ RUN --mount=type=cache,target=/usr/local/cargo/registry \
+     --mount=type=cache,target=/usr/local/cargo/git \
+-    cargo build --release --locked
++    cargo build --release
+ 
+ FROM debian:bookworm-slim
+ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+diff --git a/spark/test/src/main.rs b/spark/test/src/main.rs
+--- a/spark/test/src/main.rs
++++ b/spark/test/src/main.rs
+@@ -150,6 +150,8 @@
+     config.private_enabled_default = true;
+     config.sync_interval_secs = 2;
+     config.max_deposit_claim_fee = None;
++    // The fixture operator predates SP-4089 fee-bump ladders; mirror the plugin's fixture config.
++    config.watchtower_fee_ladder_enabled = Some(false);
+     config.leaf_optimization_config.auto_enabled = false;
+     config.token_optimization_config.auto_enabled = false;
+     let spark = config
+@@ -261,19 +263,20 @@
+         .claim_deposit(ClaimDepositRequest {
+             txid: txid.clone(),
+             vout,
+-            max_fee: Some(MaxFee::Fixed {
+-                amount: quote.mature.fee_sats,
++            max_fee: Some(MaxFee {
++                onchain: MaxOnchainFee::Fixed {
++                    amount: quote.mature.fee_sats,
++                },
++                proportional_ppm: None,
++                fixed_sats: None,
+             }),
+         })
+         .await?;
+-    let deposit = completed(
+-        &sdk,
+-        &claim
+-            .payment
+-            .context("confirmed claim returned no payment")?
+-            .id,
+-    )
+-    .await?;
++    let payment = match claim.outcome {
++        ClaimDepositOutcome::Settled { payment } => payment,
++        _ => bail!("confirmed claim did not settle synchronously"),
++    };
++    let deposit = completed(&sdk, &payment.id).await?;
+     ensure!(
+         deposit.amount == quote.mature.credit_amount_sats as u128,
+         "deposit credit mismatch"
+@@ -388,11 +391,12 @@
+         let invoice = sdk
+             .receive_payment(ReceivePaymentRequest {
+                 payment_method: ReceivePaymentMethod::Bolt11Invoice {
+-                    description: label,
++                    description: Bolt11InvoiceDescription::Memo { memo: label },
+                     amount_sats: Some(5000),
+                     expiry_secs: Some(300),
+                     payment_hash: None,
+                     receiver_identity_public_key: None,
++                    preimage: None,
+                 },
+             })
+             .await?
+@@ -474,7 +478,7 @@
+             })
+             .await?
+             .payment;
+-        let Some(PaymentDetails::Withdraw { tx_id }) = p.details else {
++        let Some(PaymentDetails::Withdraw { tx_id, .. }) = p.details else {
+             bail!("withdrawal txid not yet available")
+         };
+         btc(&c, "getrawtransaction", json!([tx_id, true])).await?;
+@@ -533,7 +537,7 @@
+     );
+     println!(
+         "{}",
+-        json!({"status":"PASS","sdk":"breez/spark-sdk@a3fac0e8f1f38e7e3dca110a22f37dd3264e2bde","settlements":settlements,"depositTxid":txid,"withdrawalTxid":withdrawal_txid,"depositCreditSats":quote.mature.credit_amount_sats,"withdrawalSats":paid_sats,"finalBalanceSats":0})
++        json!({"status":"PASS","sdk":"breez/spark-sdk@9d3564d12edd981a9a828ad3f1749763cc511506","settlements":settlements,"depositTxid":txid,"withdrawalTxid":withdrawal_txid,"depositCreditSats":quote.mature.credit_amount_sats,"withdrawalSats":paid_sats,"finalBalanceSats":0})
+     );
+     Ok(())
+ }

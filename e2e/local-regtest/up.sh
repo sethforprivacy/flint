@@ -67,9 +67,9 @@ fi
 
 # The pinned fixture's operator predates Breez Spark SDK 0.32 and rejects the protocol values the SDK
 # sends (tree-node status RETURNED, adaptor v2 FROST, the BOLT 3 hash-lock script). Patch the checkout
-# to build Flint's operator fork instead; the patch is idempotent and only touches the build/tag lines
-# in the fixture's compose file and operator Dockerfile. The images workflow applies the same patch so
-# prebuilt images match what this script runs.
+# to build Flint's operator fork and update its own spark/test Breez client to SDK 0.32; the patch is
+# idempotent and touches the fixture's compose tag, operator Dockerfile, and spark/test Dockerfile and
+# main.rs. The images workflow applies the same patch so prebuilt images match what this script runs.
 operator_patch="$script_dir/patches/spark-operator-sdk-032.patch"
 if git -C "$checkout" apply --reverse --check "$operator_patch" >/dev/null 2>&1; then
   :
@@ -78,7 +78,7 @@ elif git -C "$checkout" apply --check "$operator_patch" >/dev/null 2>&1; then
   git -C "$checkout" apply "$operator_patch"
 else
   echo "error: $operator_patch neither applies to nor is already applied in $checkout" >&2
-  echo "       Restore the fixture checkout (git checkout -- docker-compose.yml spark/operator-build/Dockerfile)." >&2
+  echo "       Restore the fixture checkout (git -C $checkout checkout -- docker-compose.yml spark/operator-build/Dockerfile spark/test/Dockerfile spark/test/src/main.rs)." >&2
   exit 1
 fi
 
